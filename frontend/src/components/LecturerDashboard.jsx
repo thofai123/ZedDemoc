@@ -220,6 +220,24 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     }
   }
 
+  async function handleDownloadZip(arc) {
+    try {
+      const res = await fetch(`${API_BASE}/sessions/archives/${arc.id}/download`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error("Failed to download archive ZIP.");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = arc.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   function handleWhatsAppShare() {
     if (!activeSession) return;
     const text = encodeURIComponent(
@@ -458,7 +476,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                         <div style={{ fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}>{arc.fileName}</div>
                         <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{new Date(arc.createdAt).toDateString()} • Year {arc.calendarYear}</div>
                       </div>
-                      <a href={`${API_BASE}/sessions/archives/${arc.id}/download`} target="_blank" rel="noreferrer" className="btn-secondary" style={{ textDecoration: 'none', fontSize: '0.8rem', padding: '6px 12px' }}>Download ZIP</a>
+                      <button type="button" onClick={() => handleDownloadZip(arc)} className="btn-secondary" style={{ fontSize: "0.8rem", padding: "6px 12px" }}>Download ZIP</button>
                     </div>
                   ))}
                 </div>

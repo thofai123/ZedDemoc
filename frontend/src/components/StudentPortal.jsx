@@ -2,9 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { MapPin, CheckCircle2, Clock, AlertTriangle, Lock, Wifi, WifiOff } from 'lucide-react';
 import { apiRequest, formatCountdown } from '../api';
 
-const REQUIRED_ATTENDANCE_SECONDS = 50 * 60; // 50 minutes mandatory lock
+const REQUIRED_ATTENDANCE_SECONDS = 50 * 60;
 
 export default function StudentPortal({ sessionToken }) {
+  const queueStorageKey = `zeddemoc_ping_queue_${sessionToken}`;
+  const activeStorageKey = `zeddemoc_student_active_${sessionToken}`;
+
   const [coords, setCoords] = useState(null);
   const [sessionInfo, setSessionInfo] = useState(null);
   const [gateError, setGateError] = useState('');
@@ -18,14 +21,14 @@ export default function StudentPortal({ sessionToken }) {
   const [submitting, setSubmitting] = useState(false);
 
   const [checkedInRecord, setCheckedInRecord] = useState(() => {
-    const saved = localStorage.getItem(`zeddemoc_student_active_${sessionToken}`);
+    const saved = localStorage.getItem(activeStorageKey);
     return saved ? JSON.parse(saved) : null;
   });
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState(0);
   const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: 0, withinRange: true });
   const [queuedCount, setQueuedCount] = useState(() => {
-    const q = localStorage.getItem('zeddemoc_ping_queue');
+    const q = localStorage.getItem(queueStorageKey);
     return q ? JSON.parse(q).length : 0;
   });
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -33,7 +36,6 @@ export default function StudentPortal({ sessionToken }) {
 
   const lastSentTimestampRef = useRef(0);
 
-  // Monitor online/offline status & flush queued GPS pings immediately on reconnect
   useEffect(() => {
     function handleOnline() {
       setIsOnline(true);
@@ -42,7 +44,6 @@ export default function StudentPortal({ sessionToken }) {
     function handleOffline() {
       setIsOnline(false);
     }
-
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
@@ -51,7 +52,6 @@ export default function StudentPortal({ sessionToken }) {
     };
   }, [checkedInRecord]);
 
-  // Initial 100m classroom proximity gate check
   useEffect(() => {
     if (!sessionToken) {
       setGateError('Access Restricted: Students can only access ZedDemoc by scanning an active class QR code or opening the session link.');
@@ -89,7 +89,6 @@ export default function StudentPortal({ sessionToken }) {
     );
   }, [sessionToken]);
 
-  // Queue a GPS ping locally if offline, or transmit immediately if online
   async function recordOrQueuePing(lat, lng, pingType = 'CONTINUOUS_WATCH') {
     if (!checkedInRecord) return;
 
@@ -102,17 +101,15 @@ export default function StudentPortal({ sessionToken }) {
     };
 
     if (!navigator.onLine) {
-      const existing = JSON.parse(localStorage.getItem('zeddemoc_ping_queue') || '[]');
+      const existing = JSON.parse(localStorage.getItem(queueStorageKey) || '[]');
       existing.push(payload);
-      localStorage.setItem('zeddemoc_ping_queue', JSON.stringify(existing));
+      localStorage.setItem(queueStorageKey, JSON.stringify(existing));
       setQueuedCount(existing.length);
       return;
     }
 
     try {
-      // First flush any pending offline items if present
       await flushOfflineQueue();
-
       const res = await apiRequest('/students/ping', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -120,47 +117,47 @@ export default function StudentPortal({ sessionToken }) {
       setLiveMetrics(res);
 
       if (res.status === 'ABSENT') {
-        localStorage.removeItem(`zeddemoc_student_active_${sessionToken}`);
+        localStorage.removeItem(activeStorageKey);
         setGateError('Attendance Cancelled: Continuous tracking detected you left the 100m classroom vicinity for more than 15 minutes.');
       } else if (res.status === 'ATTENDED') {
-        localStorage.removeItem(`zeddemoc_student_active_${sessionToken}`);
+        localStorage.removeItem(activeStorageKey);
         setCheckedOutMessage(`Attendance completed (${res.totalMinutesInRange} real minutes verified). You have been logged out.`);
+      } else if (res.sessionActive === false) {
+        localStorage.removeItem(activeStorageKey);
+        setCheckedOutMessage('The class session has ended. Your attendance log has been finalized and you are logged out.');
       }
     } catch {
-      // Network hiccup: save to offline queue so nothing is lost
-      const existing = JSON.parse(localStorage.getItem('zeddemoc_ping_queue') || '[]');
+      const existing = JSON.parse(localStorage.getItem(queueStorageKey) || '[]');
       existing.push(payload);
-      localStorage.setItem('zeddemoc_ping_queue', JSON.stringify(existing));
+      localStorage.setItem(queueStorageKey, JSON.stringify(existing));
       setQueuedCount(existing.length);
     }
   }
 
   async function flushOfflineQueue() {
-    const existing = JSON.parse(localStorage.getItem('zeddemoc_ping_queue') || '[]');
-    if (existing.length === 0) return;
+    const existing = JSON.parse(localStorage.getItem(queueStorageKey) || '[]');
+    if (existing.length === 0 || !checkedInRecord) return;
 
     try {
-      const recordId = existing[0].recordId;
       const syncRes = await apiRequest('/students/sync-pings', {
         method: 'POST',
-        body: JSON.stringify({ recordId, pings: existing }),
+        body: JSON.stringify({ recordId: checkedInRecord.recordId, pings: existing }),
       });
-      localStorage.removeItem('zeddemoc_ping_queue');
+      localStorage.removeItem(queueStorageKey);
       setQueuedCount(0);
 
       if (syncRes.latest) {
         setLiveMetrics(syncRes.latest);
         if (syncRes.latest.status === 'ABSENT') {
-          localStorage.removeItem(`zeddemoc_student_active_${sessionToken}`);
+          localStorage.removeItem(activeStorageKey);
           setGateError('Attendance Cancelled: Offline tracking logs showed you were outside the 100m range for over 15 minutes.');
         }
       }
     } catch {
-      // Keep in queue until connection stabilizes
+      // Retain queue until network stabilizes
     }
   }
 
-  // Continuous Background Timer (50-min lock) + Continuous GPS watchPosition
   useEffect(() => {
     if (!checkedInRecord || checkedOutMessage || gateError) return;
 
@@ -173,16 +170,18 @@ export default function StudentPortal({ sessionToken }) {
       if (checkedInRecord.expiresAt) {
         const rem = Math.max(0, Math.floor((new Date(checkedInRecord.expiresAt).getTime() - nowMs) / 1000));
         setSessionRemainingSeconds(rem);
+        if (rem === 0) {
+          localStorage.removeItem(activeStorageKey);
+          setCheckedOutMessage('The 120-minute class window has ended. You have been automatically logged out.');
+        }
       }
     }, 1000);
 
-    // Continuous GPS tracking: fires whenever device moves or every 60 seconds
     let watchId = null;
     if (navigator.geolocation) {
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
           const now = Date.now();
-          // Throttle server transmissions to once every 60 seconds (or immediately if distance shifts)
           if (now - lastSentTimestampRef.current >= 60 * 1000) {
             lastSentTimestampRef.current = now;
             recordOrQueuePing(pos.coords.latitude, pos.coords.longitude, 'CONTINUOUS_WATCH');
@@ -193,7 +192,6 @@ export default function StudentPortal({ sessionToken }) {
       );
     }
 
-    // Periodic 13-minute heartbeat backup in case device remains completely stationary
     const heartbeat13Min = setInterval(() => {
       navigator.geolocation.getCurrentPosition(
         (pos) => recordOrQueuePing(pos.coords.latitude, pos.coords.longitude, 'INTERVAL_13M'),
@@ -218,8 +216,9 @@ export default function StudentPortal({ sessionToken }) {
         method: 'POST',
         body: JSON.stringify({ sessionToken, studentId, fullName, pin, lat: coords.lat, lng: coords.lng, isFirstTime }),
       });
-      localStorage.setItem(`zeddemoc_student_active_${sessionToken}`, JSON.stringify(res));
+      localStorage.setItem(activeStorageKey, JSON.stringify(res));
       setCheckedInRecord(res);
+      setLiveMetrics((prev) => ({ ...prev, totalMinutesInRange: res.totalMinutesInRange || 0 }));
       setSessionRemainingSeconds(res.remainingSeconds);
     } catch (err) {
       setFormError(err.message);
@@ -240,7 +239,7 @@ export default function StudentPortal({ sessionToken }) {
             method: 'POST',
             body: JSON.stringify({ recordId: checkedInRecord.recordId, lat: pos.coords.latitude, lng: pos.coords.longitude }),
           });
-          localStorage.removeItem(`zeddemoc_student_active_${sessionToken}`);
+          localStorage.removeItem(activeStorageKey);
           setCheckedOutMessage(res.message);
         } catch (err) {
           setFormError(err.message);
@@ -282,6 +281,7 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   if (checkedInRecord) {
+    const verifiedMinutes = Math.max(liveMetrics.totalMinutesInRange || 0, Math.floor(elapsedSeconds / 60));
     const lockRemainingSeconds = Math.max(0, REQUIRED_ATTENDANCE_SECONDS - elapsedSeconds);
     const isUnlocked = lockRemainingSeconds === 0;
 
@@ -323,7 +323,7 @@ export default function StudentPortal({ sessionToken }) {
         </div>
 
         <div style={{ background: '#f8fafc', border: '1px solid #bae6fd', padding: '10px', borderRadius: '10px', fontSize: '0.84rem', color: '#334155', marginBottom: '16px' }}>
-          Real Time Attended: <strong>{Math.floor(elapsedSeconds / 60)} mins</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / 100m max
+          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / 100m max
           {queuedCount > 0 && (
             <div style={{ color: '#b45309', marginTop: '4px', fontWeight: 600 }}>
               {queuedCount} offline GPS ping(s) queued — will auto-sync immediately upon reconnection.

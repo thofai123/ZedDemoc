@@ -1,13 +1,14 @@
 const express = require('express');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const archiver = require('archiver');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const { archiveSessionToZip } = require('../utils/helpers');
+const { finalizeSessionRecords } = require('../utils/finalize');
 
 const router = express.Router();
 
-// GET /api/sessions/active (Resumes any active session after page close, offline, or logout/login)
 router.get('/active', authenticateLecturer, async (req, res) => {
   try {
     const now = new Date();
@@ -27,9 +28,7 @@ router.get('/active', authenticateLecturer, async (req, res) => {
       orderBy: { startedAt: 'desc' },
     });
 
-    if (!session) {
-      return res.json({ session: null, remainingSeconds: 0 });
-    }
+    if (!session) return res.json({ session: null, remainingSeconds: 0 });
 
     const remainingSeconds = Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000));
     res.json({ session, remainingSeconds });
@@ -38,7 +37,6 @@ router.get('/active', authenticateLecturer, async (req, res) => {
   }
 });
 
-// POST /api/sessions/start
 router.post('/start', authenticateLecturer, async (req, res) => {
   try {
     const { classId, centerLat, centerLng, clientOrigin } = req.body;
@@ -49,23 +47,30 @@ router.post('/start', authenticateLecturer, async (req, res) => {
     const targetClass = await prisma.class.findFirst({
       where: { id: classId, lecturerId: req.lecturer.id },
     });
-    if (!targetClass) {
-      return res.status(404).json({ error: 'Class not found or unauthorized.' });
+    if (!targetClass) return res.status(404).json({ error: 'Class not found or unauthorized.' });
+
+    const now = new Date();
+    const prevActive = await prisma.attendanceSession.findMany({
+      where: { isActive: true, class: { lecturerId: req.lecturer.id } },
+    });
+    for (const s of prevActive) {
+      await finalizeSessionRecords(s.id, now);
+      await prisma.attendanceSession.update({
+        where: { id: s.id },
+        data: { isActive: false, expiresAt: now },
+      });
     }
 
-    // Deactivate any previous active session for this lecturer
-    await prisma.attendanceSession.updateMany({
-      where: { isActive: true, class: { lecturerId: req.lecturer.id } },
-      data: { isActive: false },
-    });
-
     const sessionToken = crypto.randomBytes(16).toString('hex');
-    const baseUrl = clientOrigin || 'http://localhost:5173';
-    const fallbackUrl = `${baseUrl}/student?token=${sessionToken}`;
+    const cleanOrigin =
+      clientOrigin && !clientOrigin.includes('localhost')
+        ? clientOrigin
+        : 'https://zeddemoc-backend-production.up.railway.app';
+    const fallbackUrl = `${cleanOrigin}/student?token=${sessionToken}`;
     const qrCodeData = await QRCode.toDataURL(fallbackUrl, { width: 320, margin: 2 });
 
-    const startedAt = new Date();
-    const expiresAt = new Date(startedAt.getTime() + 120 * 60 * 1000); // 120 minutes
+    const startedAt = now;
+    const expiresAt = new Date(startedAt.getTime() + 120 * 60 * 1000);
 
     const session = await prisma.attendanceSession.create({
       data: {
@@ -89,7 +94,6 @@ router.post('/start', authenticateLecturer, async (req, res) => {
   }
 });
 
-// GET /api/sessions/:id/live
 router.get('/:id/live', authenticateLecturer, async (req, res) => {
   try {
     const session = await prisma.attendanceSession.findUnique({
@@ -106,14 +110,12 @@ router.get('/:id/live', authenticateLecturer, async (req, res) => {
 
     const now = new Date();
     const remainingSeconds = Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000));
-
     res.json({ session, remainingSeconds });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch live session.' });
   }
 });
 
-// POST /api/sessions/:id/offline-mark
 router.post('/:id/offline-mark', authenticateLecturer, async (req, res) => {
   try {
     const { studentId, fullName, status } = req.body;
@@ -137,6 +139,7 @@ router.post('/:id/offline-mark', authenticateLecturer, async (req, res) => {
       update: {
         status,
         manualLecturerEdit: true,
+        totalMinutesInRange: status === 'ATTENDED' ? 60 : 0,
         checkOutTime: status === 'ATTENDED' ? new Date() : null,
       },
       create: {
@@ -161,7 +164,6 @@ router.post('/:id/offline-mark', authenticateLecturer, async (req, res) => {
   }
 });
 
-// DELETE /api/sessions/:id/cancel (Dedicated Cancel Class button to stop/cancel session)
 router.delete('/:id/cancel', authenticateLecturer, async (req, res) => {
   try {
     const session = await prisma.attendanceSession.findFirst({
@@ -169,31 +171,28 @@ router.delete('/:id/cancel', authenticateLecturer, async (req, res) => {
     });
     if (!session) return res.status(404).json({ error: 'Session not found.' });
 
-    await prisma.attendanceSession.delete({
-      where: { id: req.params.id },
-    });
-
+    await prisma.attendanceSession.delete({ where: { id: req.params.id } });
     res.json({ message: 'Class session cancelled and stopped.' });
   } catch (err) {
     res.status(500).json({ error: 'Failed to cancel class session.', details: err.message });
   }
 });
 
-// POST /api/sessions/:id/end (Complete session & compress daily ZIP)
 router.post('/:id/end', authenticateLecturer, async (req, res) => {
   try {
+    const endTime = new Date();
+    await finalizeSessionRecords(req.params.id, endTime);
     await prisma.attendanceSession.update({
       where: { id: req.params.id },
-      data: { isActive: false },
+      data: { isActive: false, expiresAt: endTime },
     });
     const archive = await archiveSessionToZip(req.params.id);
-    res.json({ message: 'Session ended and compressed into daily archive.', archive });
+    res.json({ message: 'Session ended, records finalized, and compressed into daily archive.', archive });
   } catch (err) {
     res.status(500).json({ error: 'Failed to close and archive session.', details: err.message });
   }
 });
 
-// GET /api/sessions/archives/list
 router.get('/archives/list', authenticateLecturer, async (req, res) => {
   try {
     const archives = await prisma.sessionArchive.findMany({
@@ -207,16 +206,49 @@ router.get('/archives/list', authenticateLecturer, async (req, res) => {
   }
 });
 
-// GET /api/sessions/archives/:archiveId/download
+// Stream ZIP directly from PostgreSQL records so archives survive Railway redeploys forever
 router.get('/archives/:archiveId/download', authenticateLecturer, async (req, res) => {
   try {
     const archive = await prisma.sessionArchive.findFirst({
       where: { id: req.params.archiveId, lecturerId: req.lecturer.id },
+      include: {
+        session: {
+          include: {
+            class: true,
+            records: { include: { student: true }, orderBy: { checkInTime: 'asc' } },
+          },
+        },
+      },
     });
-    if (!archive) return res.status(404).json({ error: 'Archive file not found.' });
-    res.download(archive.filePath, archive.fileName);
+    if (!archive || !archive.session) return res.status(404).json({ error: 'Archive not found.' });
+
+    const s = archive.session;
+    const headers = ['Student ID', 'Full Name', 'Check-In', 'Check-Out', 'Mins In Range', 'Out of Range Mins', 'Status', 'Manual Edit'];
+    const rows = s.records.map((r) => [
+      r.student.studentId,
+      `"${r.student.fullName.replace(/"/g, '""')}"`,
+      new Date(r.checkInTime).toISOString(),
+      r.checkOutTime ? new Date(r.checkOutTime).toISOString() : '',
+      r.totalMinutesInRange,
+      r.minutesOutOfRange,
+      r.status,
+      r.manualLecturerEdit ? 'Yes' : 'No',
+    ]);
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${archive.fileName}"`);
+
+    const zip = archiver('zip', { zlib: { level: 9 } });
+    zip.on('error', (err) => res.status(500).end(err.message));
+    zip.pipe(res);
+    zip.append(csvContent, { name: archive.fileName.replace(/\.zip$/i, '.csv') });
+    zip.append(JSON.stringify({ class: s.class, startedAt: s.startedAt, expiresAt: s.expiresAt, records: s.records }, null, 2), {
+      name: 'session-metadata.json',
+    });
+    await zip.finalize();
   } catch (err) {
-    res.status(500).json({ error: 'Failed to download archive.' });
+    res.status(500).json({ error: `Failed to generate archive ZIP: ${err.message}` });
   }
 });
 

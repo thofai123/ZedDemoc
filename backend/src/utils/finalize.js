@@ -1,0 +1,25 @@
+const prisma = require('../config/db');
+
+async function finalizeSessionRecords(sessionId, endTime = new Date()) {
+  const records = await prisma.attendanceRecord.findMany({ where: { sessionId } });
+  for (const rec of records) {
+    if (rec.status === 'ATTENDING') {
+      const lastPingMs = rec.lastPingTime ? new Date(rec.lastPingTime).getTime() : new Date(rec.checkInTime).getTime();
+      const tailMins = Math.max(0, Math.floor((endTime.getTime() - lastPingMs) / 60000));
+      // Only credit up to 5 minutes of tail time since last verified in-range ping
+      const creditedTail = tailMins <= 5 ? tailMins : 0;
+      const finalMins = Math.max(0, (rec.totalMinutesInRange || 0) + creditedTail);
+
+      await prisma.attendanceRecord.update({
+        where: { id: rec.id },
+        data: {
+          totalMinutesInRange: finalMins,
+          status: finalMins >= 50 ? 'ATTENDED' : 'ABSENT',
+          checkOutTime: rec.checkOutTime || endTime,
+        },
+      });
+    }
+  }
+}
+
+module.exports = { finalizeSessionRecords };
