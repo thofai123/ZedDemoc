@@ -1,4 +1,4 @@
-export const API_BASE = 'https://zeddemoc-backend-production.up.railway.app/api';
+export const API_BASE = import.meta.env.VITE_API_URL || 'https://zeddemoc-backend-production.up.railway.app/api';
 
 export async function apiRequest(path, options = {}, token = null) {
   const headers = {
