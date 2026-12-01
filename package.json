@@ -2,7 +2,7 @@
   "name": "zeddemoc-fullstack",
   "private": true,
   "scripts": {
-    "postinstall": "npm --prefix backend install && npm --prefix backend exec prisma generate && npm --prefix frontend install && npm --prefix frontend run build",
+    "postinstall": "npm --prefix backend install --include=dev && npx --prefix backend prisma generate --schema=backend/prisma/schema.prisma && npm --prefix frontend install --include=dev && npm --prefix frontend run build",
     "start": "npm --prefix backend start"
   }
 }
