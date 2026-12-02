@@ -1,51 +1,97 @@
-import React, { useState, useEffect } from 'react';
-import { QrCode, Share2, Users, Bot, Archive, WifiOff, PlusCircle, LogOut, X, Ban } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
+  CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
+  LayoutDashboard, LogOut, Menu, Play, Plus, QrCode, Search, Share2,
+  ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
+} from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
-import ClassMetricsView from './ClassMetricsView';
+
+const navItems = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'courses', label: 'My courses', icon: BookOpen },
+  { id: 'live-classroom', label: 'Live session', icon: Users },
+  { id: 'recent-sessions', label: 'Session archives', icon: Archive },
+  { id: 'attendance-overview', label: 'Attendance insights', icon: ChartNoAxesCombined },
+];
+
+const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
+
+function StatCard({ icon: Icon, title, value, note, tone }) {
+  return (
+    <article className="workspace-stat">
+      <div className="workspace-stat-heading">
+        <span>{title}</span>
+        <span className={`workspace-stat-icon ${tone}`}><Icon size={22} /></span>
+      </div>
+      <strong className="workspace-stat-value">{value}</strong>
+      <span className="workspace-stat-note">{note}</span>
+    </article>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div className="workspace-modal-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <section className="workspace-modal" role="dialog" aria-modal="true" aria-label={title}>
+        <header><h2>{title}</h2><button type="button" className="workspace-icon-button" onClick={onClose} aria-label="Close"><X size={21} /></button></header>
+        {children}
+      </section>
+    </div>
+  );
+}
 
 export default function LecturerDashboard({ token, lecturer, onLogout }) {
+  const [overview, setOverview] = useState(null);
   const [classes, setClasses] = useState([]);
-  const [showWizard, setShowWizard] = useState(false);
-  const [selectedMetricsClass, setSelectedMetricsClass] = useState(null);
-  const [activeSession, setActiveSession] = useState(() => {
-    const cached = localStorage.getItem('zeddemoc_active_session');
-    return cached ? JSON.parse(cached) : null;
-  });
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const [liveRecords, setLiveRecords] = useState([]);
-  const [showQrModal, setShowQrModal] = useState(false);
   const [archives, setArchives] = useState([]);
+  const [activeSession, setActiveSession] = useState(() => {
+    try {
+      const cached = localStorage.getItem('zeddemoc_active_session');
+      return cached ? JSON.parse(cached) : null;
+    } catch { return null; }
+  });
+  const [liveRecords, setLiveRecords] = useState([]);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [rangeDays, setRangeDays] = useState(7);
+  const [query, setQuery] = useState('');
+  const [sortByYear, setSortByYear] = useState(false);
+  const [activeSection, setActiveSection] = useState('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showWizard, setShowWizard] = useState(false);
+  const [showSessionPicker, setShowSessionPicker] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
-
   const [offlineStudentId, setOfflineStudentId] = useState('');
   const [offlineFullName, setOfflineFullName] = useState('');
   const [offlineStatus, setOfflineStatus] = useState('ATTENDED');
-
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiCourseId, setAiCourseId] = useState('');
   const [aiResponse, setAiResponse] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
 
-  // Recalculate countdown from expiresAt even while offline
-  function syncCountdownFromExpiry(sessionObj) {
-    if (!sessionObj?.expiresAt) return 0;
-    const secs = Math.max(0, Math.floor((new Date(sessionObj.expiresAt) - new Date()) / 1000));
-    setRemainingSeconds(secs);
-    return secs;
-  }
+  const today = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lusaka',
+  }).format(new Date());
 
-  async function loadClassesArchivesAndActiveSession() {
+  async function refreshDashboard(days = rangeDays) {
     try {
-      const clsData = await apiRequest('/classes', {}, token);
-      setClasses(clsData.classes);
-      if (clsData.classes.length === 0) setShowWizard(true);
+      const [overviewData, archiveData, activeData] = await Promise.all([
+        apiRequest(`/classes/overview?days=${days}`, {}, token),
+        apiRequest('/sessions/archives/list', {}, token),
+        apiRequest('/sessions/active', {}, token),
+      ]);
+      setOverview(overviewData);
+      setClasses(overviewData.classes || []);
+      setArchives(archiveData.archives || []);
+      localStorage.setItem('zeddemoc_overview', JSON.stringify(overviewData));
 
-      const arcData = await apiRequest('/sessions/archives/list', {}, token);
-      setArchives(arcData.archives);
-
-      // Restore active session from backend database (survives refresh, close, logout/login)
-      const activeData = await apiRequest('/sessions/active', {}, token);
       if (activeData.session && activeData.remainingSeconds > 0) {
         setActiveSession(activeData.session);
         setLiveRecords(activeData.session.records || []);
@@ -53,454 +99,497 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
         localStorage.setItem('zeddemoc_active_session', JSON.stringify(activeData.session));
       } else {
         setActiveSession(null);
+        setLiveRecords([]);
         localStorage.removeItem('zeddemoc_active_session');
       }
+      setError('');
     } catch (err) {
-      // If offline, fall back to cached session in localStorage and keep counting down
-      const cached = localStorage.getItem('zeddemoc_active_session');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const secs = syncCountdownFromExpiry(parsed);
-        if (secs > 0) {
-          setActiveSession(parsed);
-          setStatusMsg('Offline mode: Active class countdown continues locally.');
+      try {
+        const cached = localStorage.getItem('zeddemoc_overview');
+        if (cached) {
+          const data = JSON.parse(cached);
+          setOverview(data);
+          setClasses(data.classes || []);
+          setStatusMsg('Offline mode: showing the latest saved dashboard data.');
+        } else {
+          setError(err.message);
         }
+      } catch {
+        setError(err.message);
       }
     }
   }
 
   useEffect(() => {
-    loadClassesArchivesAndActiveSession();
-  }, []);
+    refreshDashboard(7);
+  }, [token]);
 
   useEffect(() => {
-    if (!activeSession) return;
-    syncCountdownFromExpiry(activeSession);
+    if (!activeSession) return undefined;
 
-    const interval = setInterval(async () => {
+    const tick = () => {
+      const seconds = Math.max(0, Math.floor((new Date(activeSession.expiresAt).getTime() - Date.now()) / 1000));
+      setRemainingSeconds(seconds);
+      if (seconds === 0) {
+        localStorage.removeItem('zeddemoc_active_session');
+        refreshDashboard(rangeDays);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    const poll = setInterval(async () => {
       try {
         const data = await apiRequest(`/sessions/${activeSession.id}/live`, {}, token);
         setLiveRecords(data.session.records || []);
         setRemainingSeconds(data.remainingSeconds);
+        if (!data.session.isActive || data.remainingSeconds <= 0) refreshDashboard(rangeDays);
       } catch {
-        // Offline resilience: calculate remaining time from expiresAt timestamp
-        syncCountdownFromExpiry(activeSession);
+        // Keep the locally calculated expiry countdown while offline.
       }
     }, 5000);
 
-    const tick = setInterval(() => {
-      syncCountdownFromExpiry(activeSession);
-    }, 1000);
-
     return () => {
-      clearInterval(interval);
-      clearInterval(tick);
+      clearInterval(timer);
+      clearInterval(poll);
     };
-  }, [activeSession]);
+  }, [activeSession?.id, token, rangeDays]);
 
-  function handleReturnToMainDashboard() {
-    setShowWizard(false);
-    setSelectedMetricsClass(null);
-    setShowQrModal(false);
-    setError('');
-    setStatusMsg('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const visibleClasses = useMemo(() => {
+    return [...classes]
+      .filter((course) => `${course.courseName} ${course.className} ${course.yearOfStudy}`.toLowerCase().includes(query.toLowerCase()))
+      .sort((a, b) => sortByYear
+        ? a.yearOfStudy - b.yearOfStudy
+        : a.courseName.localeCompare(b.courseName));
+  }, [classes, query, sortByYear]);
+
+  const summary = overview?.summary || {};
+  const chartDays = overview?.attendanceByDay || [];
+  const chartMax = Math.max(1, ...chartDays.map((day) => day.checkIns || 0));
+
+  function visitSection(id) {
+    setActiveSection(id);
+    setMenuOpen(false);
+    if (id === 'overview') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
-  function handleSelectClassToBroadcast(cls) {
+  function handleStartSession(course) {
     setError('');
-    setStatusMsg('Capturing classroom GPS coordinates (100m geofence center)...');
+    setStatusMsg('Getting classroom location for the 100m attendance boundary…');
     if (!navigator.geolocation) {
-      setError('Geolocation is not supported by this browser.');
+      setError('Location services are not available in this browser.');
+      setStatusMsg('');
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
-      async (pos) => {
+      async (position) => {
         try {
-          const data = await apiRequest(
-            '/sessions/start',
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                classId: cls.id,
-                centerLat: pos.coords.latitude,
-                centerLng: pos.coords.longitude,
-                clientOrigin: window.location.origin,
-              }),
-            },
-            token
-          );
+          const data = await apiRequest('/sessions/start', {
+            method: 'POST',
+            body: JSON.stringify({
+              classId: course.id,
+              centerLat: position.coords.latitude,
+              centerLng: position.coords.longitude,
+              clientOrigin: window.location.origin,
+            }),
+          }, token);
           setActiveSession(data.session);
-          localStorage.setItem('zeddemoc_active_session', JSON.stringify(data.session));
           setLiveRecords([]);
           setRemainingSeconds(120 * 60);
-          setSelectedMetricsClass(null);
+          localStorage.setItem('zeddemoc_active_session', JSON.stringify(data.session));
+          setShowSessionPicker(false);
           setShowQrModal(true);
-          setStatusMsg(`Live 100m geofence active for ${cls.courseName} (${cls.className})`);
+          setStatusMsg(`Live session started for ${course.courseName}.`);
+          refreshDashboard(rangeDays);
         } catch (err) {
           setError(err.message);
           setStatusMsg('');
         }
       },
       () => {
-        setError('Location permission denied. You must allow GPS so ZedDemoc can lock the 100m classroom radius.');
+        setError('Location permission is required to set the classroom geofence.');
         setStatusMsg('');
       },
-      { enableHighAccuracy: true }
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
   }
-  async function handleCancelClassSession() {
-    if (!activeSession) return;
-    if (!window.confirm('Are you sure you want to cancel and stop this active class session?')) return;
+
+  async function handleCancelSession() {
+    if (!activeSession || !window.confirm('Cancel this active class session?')) return;
     try {
-      await apiRequest(`/sessions/${activeSession.id}/cancel`, { method: 'DELETE' }, token);
-      localStorage.removeItem('zeddemoc_active_session');
-      setActiveSession(null);
-      setLiveRecords([]);
+      const result = await apiRequest(`/sessions/${activeSession.id}/cancel`, { method: 'DELETE' }, token);
+      setStatusMsg(result.message);
       setShowQrModal(false);
-      setStatusMsg('Class session cancelled and stopped.');
-    } catch (err) {
-      setError(err.message);
-    }
+      await refreshDashboard(rangeDays);
+    } catch (err) { setError(err.message); }
   }
 
-  async function handleEndAndCompressSession() {
-    if (!activeSession) return;
+  async function handleEndSession() {
+    if (!activeSession || !window.confirm('End this session and create its attendance archive?')) return;
     try {
-      const res = await apiRequest(`/sessions/${activeSession.id}/end`, { method: 'POST' }, token);
-      localStorage.removeItem('zeddemoc_active_session');
-      setStatusMsg(`Session closed & safely compressed: ${res.archive?.fileName}`);
-      setActiveSession(null);
+      const result = await apiRequest(`/sessions/${activeSession.id}/end`, { method: 'POST' }, token);
+      setStatusMsg(`Session archived: ${result.archive?.fileName || 'complete'}`);
       setShowQrModal(false);
-      loadClassesArchivesAndActiveSession();
-    } catch (err) {
-      setError(err.message);
-    }
+      await refreshDashboard(rangeDays);
+    } catch (err) { setError(err.message); }
   }
 
-  async function handleOfflineSave(e) {
-    e.preventDefault();
+  async function handleOfflineSave(event) {
+    event.preventDefault();
     if (!activeSession) return;
     try {
-      await apiRequest(
-        `/sessions/${activeSession.id}/offline-mark`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            studentId: offlineStudentId,
-            fullName: offlineFullName,
-            status: offlineStatus,
-          }),
-        },
-        token
-      );
+      await apiRequest(`/sessions/${activeSession.id}/offline-mark`, {
+        method: 'POST',
+        body: JSON.stringify({
+          studentId: offlineStudentId,
+          fullName: offlineFullName,
+          status: offlineStatus,
+        }),
+      }, token);
       setOfflineStudentId('');
       setOfflineFullName('');
+      setStatusMsg('Manual attendance record saved.');
       const data = await apiRequest(`/sessions/${activeSession.id}/live`, {}, token);
       setLiveRecords(data.session.records || []);
-      setStatusMsg('Offline/manual attendance record updated.');
-    } catch (err) {
-      setError(err.message);
-    }
+      refreshDashboard(rangeDays);
+    } catch (err) { setError(err.message); }
   }
 
-  async function handleAskAi(customPrompt) {
-    const queryText = customPrompt || aiPrompt;
-    if (!queryText.trim()) return;
+  async function handleAskAi(prompt = aiPrompt, classId = aiCourseId) {
+    if (!prompt.trim()) return;
     setAiLoading(true);
+    setError('');
     try {
-      const res = await apiRequest('/ai/query', { method: 'POST', body: JSON.stringify({ prompt: queryText }) }, token);
-      setAiResponse(res);
-      if (!customPrompt) setAiPrompt('');
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setAiLoading(false);
-    }
+      const data = await apiRequest('/ai/query', {
+        method: 'POST',
+        body: JSON.stringify({ prompt, ...(classId ? { classId } : {}) }),
+      }, token);
+      setAiResponse(data);
+      setAiPrompt('');
+    } catch (err) { setError(err.message); }
+    finally { setAiLoading(false); }
   }
 
-  async function handleDownloadZip(arc) {
+  async function handleDownloadArchive(archive) {
     try {
-      const res = await fetch(`${API_BASE}/sessions/archives/${arc.id}/download`, {
+      const response = await fetch(`${API_BASE}/sessions/archives/${archive.id}/download`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error("Failed to download archive ZIP.");
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = arc.fileName;
-      a.click();
+      if (!response.ok) throw new Error('Could not download this archive.');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = archive.fileName;
+      link.click();
       URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message);
-    }
+    } catch (err) { setError(err.message); }
   }
 
-  function handleWhatsAppShare() {
+  function shareSession() {
     if (!activeSession) return;
-    const text = encodeURIComponent(
-      `ZedDemoc Attendance (${activeSession.class.courseName} - ${activeSession.class.className}):\n` +
-        `Open within 100m of the lecture hall (expires in 120 mins):\n${activeSession.fallbackUrl}`
+    const message = encodeURIComponent(
+      `ZEDCLASS attendance: ${activeSession.class.courseName} — ${activeSession.class.className}\n` +
+      `Open this link from the lecture venue: ${activeSession.fallbackUrl}`,
     );
-    window.open(`https://wa.me/?text=${text}`, '_blank');
+    window.open(`https://wa.me/?text=${message}`, '_blank', 'noopener,noreferrer');
   }
+
+  function openCourseInsights(course) {
+    setAiCourseId(course.id);
+    setAiPrompt('');
+    visitSection('attendance-overview');
+  }
+
+  const showSetupWizard = () => setShowWizard(true);
 
   return (
-    <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '20px' }}>
-      {/* Clickable ZEDDEMOC Header returning to Main Courses Dashboard */}
-      <div className="glass-card" style={{ padding: '18px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '22px', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          <button
-            type="button"
-            onClick={handleReturnToMainDashboard}
-            title="Return to Main Dashboard & All Courses"
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              cursor: 'pointer',
-              textAlign: 'left',
-            }}
-          >
-            <h1 style={{ margin: 0, color: '#0369a1', fontSize: '1.65rem', letterSpacing: '0.5px' }}>
-              ZEDDEMOC
-            </h1>
-          </button>
-          <p style={{ margin: '4px 0 0', color: '#475569', fontSize: '0.9rem' }}>
-            Welcome, <strong>{lecturer.fullName}</strong> ({lecturer.email})
-          </p>
+    <div className="workspace-app workspace-lecturer">
+      <header className="workspace-topbar">
+        <div className="workspace-topbar-left">
+          <button type="button" className="workspace-icon-button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={24} /></button>
+          <button type="button" className="workspace-topbar-brand" onClick={() => visitSection('overview')} title="Return to dashboard">ZED<span>CLASS</span></button>
+          <span className="workspace-crumb-chevron">/</span><strong>Workspace</strong><ChevronRight size={17} className="workspace-crumb-chevron" /><span>Overview</span>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          {classes.length < 5 && (
-            <button className="btn-secondary" onClick={() => setShowWizard(true)}>
-              <PlusCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-              Add Class ({classes.length}/5)
+        <div className="workspace-topbar-right">
+          <span className="workspace-date"><CalendarDays size={20} />{today}</span>
+          <span className="workspace-topbar-divider" />
+          <button type="button" className="workspace-icon-button" aria-label="Notifications" onClick={() => setShowNotifications(true)}><Bell size={22} /></button>
+          <button type="button" className="workspace-logout" onClick={onLogout}><LogOut size={17} />Log out</button>
+        </div>
+      </header>
+
+      {menuOpen && <button type="button" className="workspace-backdrop" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
+      <aside className={`workspace-sidebar ${menuOpen ? 'is-open' : ''}`} aria-hidden={!menuOpen}>
+        <div className="workspace-sidebar-brand">
+          <span><GraduationCap size={25} /></span><strong>ZED<span>CLASS</span></strong>
+          <button type="button" className="workspace-icon-button workspace-close-menu" aria-label="Close navigation" onClick={() => setMenuOpen(false)}><X size={21} /></button>
+        </div>
+        <p className="workspace-sidebar-label">WORKSPACE</p>
+        <nav>
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button type="button" key={id} className={`workspace-nav-item ${activeSection === id ? 'is-active' : ''}`} onClick={() => visitSection(id)}>
+              <Icon size={21} /><span>{label}</span>
             </button>
-          )}
-          <button className="btn-secondary" onClick={onLogout}>
-            <LogOut size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-            Logout
-          </button>
+          ))}
+        </nav>
+        <div className="workspace-sidebar-note">
+          <span><ShieldCheck size={22} /></span><strong>More teaching. Less admin.</strong>
+          <p>Keep every class and student accounted for.</p>
+          <button type="button" onClick={showSetupWizard}>Add a course <ArrowRight size={16} /></button>
         </div>
-      </div>
+      </aside>
 
-      {showWizard ? (
-        <ClassSetupWizard
-          token={token}
-          existingCount={classes.length}
-          onComplete={() => {
-            setShowWizard(false);
-            loadClassesArchivesAndActiveSession();
-          }}
-        />
-      ) : (
-        <>
-          {error && <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '12px 16px', borderRadius: '10px', marginBottom: '16px' }}>{error}</div>}
-          {statusMsg && <div style={{ background: '#e0f2fe', color: '#0369a1', padding: '12px 16px', borderRadius: '10px', marginBottom: '16px', fontWeight: 600 }}>{statusMsg}</div>}
-
-          {selectedMetricsClass && (
-            <ClassMetricsView
+      <main className="workspace-main" id="overview">
+        {showWizard ? (
+          <div className="workspace-wizard-wrap">
+            <button type="button" className="workspace-text-button" onClick={() => setShowWizard(false)}>← Back to dashboard</button>
+            <ClassSetupWizard
               token={token}
-              classItem={selectedMetricsClass}
-              onBack={() => setSelectedMetricsClass(null)}
-              onStartSession={(cls) => handleSelectClassToBroadcast(cls)}
+              existingCount={classes.length}
+              onComplete={() => { setShowWizard(false); refreshDashboard(rangeDays); }}
             />
-          )}
-
-          <div className="glass-card" style={{ padding: '22px', marginBottom: '22px' }}>
-            <h2 style={{ margin: '0 0 6px', color: '#0c4a6e', fontSize: '1.15rem' }}>
-              Select a Class to Generate Live QR Code ({classes.length}/5 Registered)
-            </h2>
-            <p style={{ margin: '0 0 16px', color: '#64748b', fontSize: '0.88rem' }}>
-              Clicking a class locks your current GPS as the 100m geofence center and starts the 120-minute QR timer.
-            </p>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-              {classes.map((cls) => (
-                <div
-                  key={cls.id}
-                  onClick={() => setSelectedMetricsClass(cls)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === "Enter") setSelectedMetricsClass(cls); }}
-                  style={{ border: '1px solid #7dd3fc', background: '#f8fafc', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px', cursor: 'pointer', transition: 'transform 0.15s ease, box-shadow 0.15s ease' }}
-                >
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="badge badge-attending">Year {cls.yearOfStudy}</span>
-                      <span style={{ fontSize: '0.75rem', color: '#0284c7', fontWeight: 600 }}>
-                        {cls._count?.sessions || 0} Lectures • View Metrics &rarr;
-                      </span>
-                    </div>
-                    <h3 style={{ margin: '8px 0 4px', color: '#0f172a', fontSize: '1.05rem' }}>{cls.courseName}</h3>
-                    <p style={{ margin: 0, color: '#475569', fontSize: '0.88rem' }}>{cls.className}</p>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{ flex: 1, fontSize: '0.82rem', padding: '8px 10px' }}
-                      onClick={(e) => { e.stopPropagation(); setSelectedMetricsClass(cls); }}
-                    >
-                      Metrics
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      style={{ flex: 2, fontSize: '0.82rem', padding: '8px 10px' }}
-                      onClick={(e) => { e.stopPropagation(); handleSelectClassToBroadcast(cls); }}
-                    >
-                      <QrCode size={15} style={{ verticalAlign: 'middle', marginRight: '5px' }} />
-                      Start &amp; Beam QR
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
+        ) : (
+          <>
+            <section className="workspace-hero">
+              <div>
+                <p className="workspace-eyebrow"><i />YOUR TEACHING, AT A GLANCE</p>
+                <h1>Welcome back, {lecturer.fullName?.split(' ')[0]}.</h1>
+                <p className="workspace-hero-copy">Every course, every student, every session. All in one place.</p>
+              </div>
+              {classes.length < 5 && <button type="button" className="workspace-primary-button" onClick={showSetupWizard}><Plus size={22} />Add course</button>}
+            </section>
 
-          {activeSession && (
-            <div className="glass-card" style={{ padding: '22px', marginBottom: '22px', border: '2px solid #0284c7' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
-                <div>
-                  <span className="badge badge-attended">LIVE 100M GEOFENCE ACTIVE (PERSISTENT)</span>
-                  <h2 style={{ margin: '6px 0 2px', color: '#0c4a6e' }}>{activeSession.class.courseName} — {activeSession.class.className}</h2>
-                  <p style={{ margin: 0, color: '#0369a1', fontWeight: 700, fontSize: '1.1rem' }}>QR Expiration Countdown: {formatCountdown(remainingSeconds)}</p>
-                </div>
-                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                  <button className="btn-secondary" onClick={() => setShowQrModal(true)}>
-                    <QrCode size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-                    Show QR Popup
-                  </button>
-                  <button className="btn-whatsapp" onClick={handleWhatsAppShare}>
-                    <Share2 size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-                    Share via WhatsApp
-                  </button>
-                  <button
-                    className="btn-primary"
-                    style={{ background: '#0f766e' }}
-                    onClick={handleEndAndCompressSession}
-                  >
-                    End & Compress Daily File
-                  </button>
-                  <button
-                    className="btn-primary"
-                    style={{ background: '#dc2626' }}
-                    onClick={handleCancelClassSession}
-                  >
-                    <Ban size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-                    Cancel Class
-                  </button>
+            {error && <div className="workspace-alert is-error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss"><X size={18} /></button></div>}
+            {statusMsg && <div className="workspace-alert" role="status">{statusMsg}<button onClick={() => setStatusMsg('')} aria-label="Dismiss"><X size={18} /></button></div>}
+
+            <section className="workspace-stats" aria-label="Attendance summary">
+              <StatCard icon={BookOpen} title="My courses" value={String(summary.courseCount ?? classes.length).padStart(2, '0')} note={`${summary.availableCourseSlots ?? Math.max(0, 5 - classes.length)} course slots available`} tone="blue" />
+              <StatCard icon={CalendarDays} title="Sessions held" value={String(summary.sessionsHeld || 0).padStart(2, '0')} note={`During the last ${rangeDays} days`} tone="purple" />
+              <StatCard icon={Users} title="Student check-ins" value={String(summary.totalCheckIns || 0).padStart(2, '0')} note={`${summary.attended || 0} completed attendance`} tone="teal" />
+              <StatCard icon={ChartNoAxesCombined} title="Average attendance" value={String(summary.averageCheckInsPerSession ?? 0)} note="Check-ins per session" tone="amber" />
+            </section>
+
+            <section className="workspace-section" id="courses">
+              <div className="workspace-section-heading">
+                <h2>My courses <span>{classes.length} / 5</span></h2>
+                <div className="workspace-course-tools">
+                  <label className="workspace-search"><Search size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search courses..." aria-label="Search courses" /></label>
+                  <button type="button" className="workspace-filter-button" aria-label={`Sort by ${sortByYear ? 'course name' : 'year'}`} onClick={() => setSortByYear((value) => !value)}><SlidersHorizontal size={20} /></button>
                 </div>
               </div>
-
-              <h3 style={{ margin: '14px 0 10px', color: '#0f172a', fontSize: '1rem' }}>
-                <Users size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />Live Student Register ({liveRecords.length} Recorded)
-              </h3>
-
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-                  <thead>
-                    <tr style={{ background: '#e0f2fe', textAlign: 'left' }}>
-                      <th style={{ padding: '10px' }}>Student ID</th>
-                      <th style={{ padding: '10px' }}>Full Name</th>
-                      <th style={{ padding: '10px' }}>Check-In Time</th>
-                      <th style={{ padding: '10px' }}>Mins In Range</th>
-                      <th style={{ padding: '10px' }}>Out of Range</th>
-                      <th style={{ padding: '10px' }}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {liveRecords.length === 0 ? (
-                      <tr><td colSpan="6" style={{ padding: '14px', textAlign: 'center', color: '#64748b' }}>Waiting for students within 100m to scan QR code or open physical link...</td></tr>
-                    ) : (
-                      liveRecords.map((rec) => (
-                        <tr key={rec.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                          <td style={{ padding: '10px', fontWeight: 600 }}>{rec.student.studentId}</td>
-                          <td style={{ padding: '10px' }}>{rec.student.fullName}</td>
-                          <td style={{ padding: '10px' }}>{new Date(rec.checkInTime).toLocaleTimeString()}</td>
-                          <td style={{ padding: '10px' }}>{rec.totalMinutesInRange} mins</td>
-                          <td style={{ padding: '10px' }}>{rec.minutesOutOfRange} mins</td>
-                          <td style={{ padding: '10px' }}><span className={`badge badge-${rec.status.toLowerCase()}`}>{rec.status}</span></td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid #bae6fd' }}>
-                <h4 style={{ margin: '0 0 10px', color: '#0369a1', fontSize: '0.95rem' }}>
-                  <WifiOff size={15} style={{ verticalAlign: 'middle', marginRight: '6px' }} />Offline / Manual Lecturer Attendance Override
-                </h4>
-                <form onSubmit={handleOfflineSave} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                  <input className="input-field" style={{ flex: '1 1 160px' }} placeholder="Student ID" value={offlineStudentId} onChange={(e) => setOfflineStudentId(e.target.value)} required />
-                  <input className="input-field" style={{ flex: '2 1 220px' }} placeholder="Student Full Name" value={offlineFullName} onChange={(e) => setOfflineFullName(e.target.value)} required />
-                  <select className="input-field" style={{ flex: '1 1 140px' }} value={offlineStatus} onChange={(e) => setOfflineStatus(e.target.value)}>
-                    <option value="ATTENDED">ATTENDED</option>
-                    <option value="ATTENDING">ATTENDING</option>
-                    <option value="ABSENT">ABSENT</option>
-                  </select>
-                  <button type="submit" className="btn-secondary">Save Record</button>
-                </form>
-              </div>
-            </div>
-          )}
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
-            <div className="glass-card" style={{ padding: '22px' }}>
-              <h2 style={{ margin: '0 0 8px', color: '#0c4a6e', fontSize: '1.1rem' }}><Bot size={18} style={{ verticalAlign: 'middle', marginRight: '8px' }} />ZedDemoc Lecturer AI Analytics</h2>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                <button className="btn-secondary" style={{ fontSize: '0.78rem', padding: '6px 10px' }} onClick={() => handleAskAi('Show full attendance summary')}>Full Summary</button>
-                <button className="btn-secondary" style={{ fontSize: '0.78rem', padding: '6px 10px' }} onClick={() => handleAskAi('Compare 50 vs 60 minutes attended')}>50 vs 60 Mins</button>
-                <button className="btn-secondary" style={{ fontSize: '0.78rem', padding: '6px 10px' }} onClick={() => handleAskAi('Who left for more than 15 mins vs briefly under 15 mins?')}>15-Min Proximity</button>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
-                <input className="input-field" placeholder="Ask ZedDemoc AI..." value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} />
-                <button className="btn-primary" onClick={() => handleAskAi()} disabled={aiLoading}>{aiLoading ? '...' : 'Ask'}</button>
-              </div>
-              {aiResponse && <div style={{ background: '#f0f9ff', border: '1px solid #7dd3fc', borderRadius: '10px', padding: '14px', fontSize: '0.88rem', whiteSpace: 'pre-line', color: '#0c4a6e' }}>{aiResponse.answer}</div>}
-            </div>
-
-            <div className="glass-card" style={{ padding: '22px' }}>
-              <h2 style={{ margin: '0 0 8px', color: '#0c4a6e', fontSize: '1.1rem' }}><Archive size={18} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Compressed Daily Attendance Files</h2>
-              {archives.length === 0 ? (
-                <p style={{ color: '#64748b', fontSize: '0.88rem' }}>No compressed session archives yet.</p>
-              ) : (
-                <div style={{ display: 'grid', gap: '10px' }}>
-                  {archives.map((arc) => (
-                    <div key={arc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', padding: '10px 12px', borderRadius: '10px', border: '1px solid #bae6fd' }}>
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}>{arc.fileName}</div>
-                        <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{new Date(arc.createdAt).toDateString()} • Year {arc.calendarYear}</div>
-                      </div>
-                      <button type="button" onClick={() => handleDownloadZip(arc)} className="btn-secondary" style={{ fontSize: "0.8rem", padding: "6px 12px" }}>Download ZIP</button>
+              <div className="workspace-course-grid">
+                {visibleClasses.map((course, index) => (
+                  <article className="workspace-course" style={{ '--course-accent': accents[index % accents.length] }} key={course.id}>
+                    <div className="workspace-course-top">
+                      <span className="workspace-course-icon"><BookOpen size={29} /></span>
+                      <span className="workspace-course-code">Year {course.yearOfStudy}</span>
                     </div>
+                    <h3>{course.courseName}</h3>
+                    <p className="workspace-course-meta">{course.className}<span>•</span>Year {course.yearOfStudy}</p>
+                    <div className="workspace-course-sessions">
+                      <span><CalendarDays size={18} />{course._count?.sessions || 0} sessions recorded</span>
+                      <span>{course.calendarYear}</span>
+                    </div>
+                    <div className="workspace-course-footer">
+                      <button type="button" onClick={() => openCourseInsights(course)}>View insights <ArrowRight size={18} /></button>
+                      <button type="button" onClick={() => handleStartSession(course)}>Start class <ArrowRight size={18} /></button>
+                    </div>
+                  </article>
+                ))}
+                {visibleClasses.length === 0 && (
+                  <div className="workspace-empty-card">
+                    <BookOpen size={27} />
+                    <strong>{query ? 'No matching courses' : 'Your first course starts here'}</strong>
+                    <p>{query ? 'Try another course name or year.' : 'Add a course to start taking attendance.'}</p>
+                    {!query && <button type="button" className="workspace-text-button" onClick={showSetupWizard}><Plus size={18} />Add course</button>}
+                  </div>
+                )}
+              </div>
+              {classes.length < 5 && (
+                <button type="button" className="workspace-add-course-tile" onClick={showSetupWizard}>
+                  <span><Plus size={24} /></span><strong>Make room for another course</strong>
+                  <small>{5 - classes.length} of 5 course slots available</small>
+                </button>
+              )}
+            </section>
+
+            <section className="workspace-live-panel" id="live-classroom">
+              <div className="workspace-panel-heading"><h2>Live classroom</h2><i className={activeSession ? 'is-live' : ''} /></div>
+              {activeSession ? (
+                <div className="workspace-session-active">
+                  <div className="workspace-session-top">
+                    <div>
+                      <span className="workspace-live-badge"><i />LIVE · 100M GEOFENCE ACTIVE</span>
+                      <h3>{activeSession.class.courseName} — {activeSession.class.className}</h3>
+                      <p><Clock3 size={18} />QR expires in <strong>{formatCountdown(remainingSeconds)}</strong></p>
+                    </div>
+                    <div className="workspace-session-actions">
+                      <button type="button" className="btn-secondary" onClick={() => setShowQrModal(true)}><QrCode size={17} />Show QR</button>
+                      <button type="button" className="btn-whatsapp" onClick={shareSession}><Share2 size={17} />WhatsApp</button>
+                      <button type="button" className="btn-secondary" onClick={handleEndSession}>End & archive</button>
+                      <button type="button" className="workspace-danger-button" onClick={handleCancelSession}>Cancel class</button>
+                    </div>
+                  </div>
+
+                  <div className="workspace-live-table-heading"><h3><Users size={19} />Live attendance</h3><span>{liveRecords.length} check-ins</span></div>
+                  <div className="workspace-table-wrap">
+                    <table className="workspace-table">
+                      <thead><tr><th>Student ID</th><th>Student</th><th>Check-in</th><th>In range</th><th>Out of range</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {liveRecords.length === 0 ? (
+                          <tr><td colSpan="6" className="workspace-table-empty">Waiting for students to check in from within the classroom geofence.</td></tr>
+                        ) : liveRecords.map((record) => (
+                          <tr key={record.id}>
+                            <td>{record.student.studentId}</td><td>{record.student.fullName}</td>
+                            <td>{new Date(record.checkInTime).toLocaleTimeString('en-GB')}</td>
+                            <td>{record.totalMinutesInRange} min</td><td>{record.minutesOutOfRange} min</td>
+                            <td><span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <details className="workspace-manual-edit">
+                    <summary><WifiOff size={17} />Manual attendance override</summary>
+                    <form onSubmit={handleOfflineSave}>
+                      <input className="input-field" placeholder="Student ID" value={offlineStudentId} onChange={(event) => setOfflineStudentId(event.target.value)} required />
+                      <input className="input-field" placeholder="Student full name" value={offlineFullName} onChange={(event) => setOfflineFullName(event.target.value)} required />
+                      <select className="input-field" value={offlineStatus} onChange={(event) => setOfflineStatus(event.target.value)}>
+                        <option value="ATTENDED">Attended</option><option value="ATTENDING">Attending</option><option value="ABSENT">Absent</option>
+                      </select>
+                      <button type="submit" className="btn-secondary">Save attendance</button>
+                    </form>
+                  </details>
+                </div>
+              ) : (
+                <div className="workspace-live-empty">
+                  <div className="workspace-classroom-art"><div className="workspace-paper"><i /><i /><i /><span /><span /><span /></div><span className="workspace-play"><Play size={20} fill="currentColor" /></span></div>
+                  <h3>Your classroom is ready</h3>
+                  <p>Choose a course to create a session QR code and start recording attendance.</p>
+                  <button type="button" className="workspace-primary-button workspace-start-button" onClick={() => classes.length ? setShowSessionPicker(true) : setShowWizard(true)}><Play size={18} />Start a class</button>
+                  <div className="workspace-session-rules"><span><Clock3 size={17} />120-minute sessions</span><i>·</i><span><ShieldCheck size={17} />100m range</span></div>
+                </div>
+              )}
+            </section>
+
+            <section className="workspace-insights" id="attendance-overview">
+              <Sparkles size={26} />
+              <p className="workspace-insights-label">ATTENDANCE INTELLIGENCE</p>
+              <h2>Your records have a story.</h2>
+              <p>Ask about course totals, average attendance, minutes, absences, early exits, and completion times.</p>
+              <div className="workspace-ai-controls">
+                <select value={aiCourseId} onChange={(event) => setAiCourseId(event.target.value)} aria-label="Choose course for insights">
+                  <option value="">All courses</option>
+                  {classes.map((course) => <option key={course.id} value={course.id}>{course.courseName} — {course.className}</option>)}
+                </select>
+                <input value={aiPrompt} onChange={(event) => setAiPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') handleAskAi(); }} placeholder="Ask ZEDCLASS AI about attendance..." />
+                <button type="button" className="workspace-primary-button" disabled={aiLoading || !aiPrompt.trim()} onClick={() => handleAskAi()}>{aiLoading ? 'Analysing…' : 'Ask AI'}<ArrowRight size={18} /></button>
+              </div>
+              <div className="workspace-ai-presets">
+                <button type="button" onClick={() => handleAskAi('Show full attendance summary')}>Full summary</button>
+                <button type="button" onClick={() => handleAskAi('Compare students who completed 50 and 60 minutes')}>50 vs 60 minutes</button>
+                <button type="button" onClick={() => handleAskAi('Show absences and students who left the geofence')}>Absences & exits</button>
+              </div>
+              {aiResponse && (
+                <div className="workspace-ai-answer" aria-live="polite">
+                  <div><strong>Attendance insights</strong><button type="button" onClick={() => setAiResponse(null)} aria-label="Clear insights"><X size={17} /></button></div>
+                  <p>{aiResponse.answer}</p>
+                  {aiResponse.metrics && <div className="workspace-ai-metrics">
+                    <span><strong>{aiResponse.metrics.totalSessions}</strong>Sessions</span>
+                    <span><strong>{aiResponse.metrics.totalAttended}</strong>Attended</span>
+                    <span><strong>{aiResponse.metrics.totalAbsent}</strong>Absent</span>
+                    <span><strong>{aiResponse.metrics.averageMinutesAttended}</strong>Avg minutes</span>
+                  </div>}
+                </div>
+              )}
+            </section>
+
+            <section className="workspace-overview-panel" id="attendance-chart">
+              <div className="workspace-overview-heading">
+                <div><h2>Attendance overview</h2><p>Check-ins during your teaching week</p></div>
+                <select value={rangeDays} onChange={(event) => { const days = Number(event.target.value); setRangeDays(days); refreshDashboard(days); }}>
+                  <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last year</option>
+                </select>
+              </div>
+              <div className="workspace-chart-summary"><strong>{summary.totalCheckIns || 0}</strong><span>student check-ins</span><span className="workspace-legend"><i />Attendance</span></div>
+              <div className="workspace-chart workspace-live-chart">
+                {chartDays.map((day) => (
+                  <div className="workspace-chart-day" key={day.date} title={`${day.checkIns} check-ins · ${day.sessions} sessions`}>
+                    <span style={{ height: `${Math.max(5, ((day.checkIns || 0) / chartMax) * 78)}%` }} />
+                    <label>{day.label}</label>
+                  </div>
+                ))}
+              </div>
+              {chartDays.length === 0 && <p className="workspace-chart-empty">Attendance activity will appear here after your first session.</p>}
+            </section>
+
+            <section className="workspace-recent-panel" id="recent-sessions">
+              <div className="workspace-panel-heading"><div><h2>Session archives</h2><p>Completed sessions, filed by date and course</p></div><span>{archives.length} saved</span></div>
+              {archives.length === 0 ? (
+                <div className="workspace-recent-empty"><span><Archive size={26} /></span><h3>No archived sessions yet</h3><p>End a class to create its downloadable attendance archive.</p></div>
+              ) : (
+                <div className="workspace-archive-list">
+                  {archives.map((archive) => (
+                    <article className="workspace-archive-item" key={archive.id}>
+                      <span><Archive size={21} /></span>
+                      <div><strong>{archive.session?.class?.courseName || archive.fileName}</strong><p>{archive.session?.class?.className || 'Class'} · {new Date(archive.createdAt).toLocaleDateString('en-GB')} · Calendar year {archive.calendarYear}</p></div>
+                      <button type="button" className="btn-secondary" onClick={() => handleDownloadArchive(archive)}><Download size={16} />Download ZIP</button>
+                    </article>
                   ))}
                 </div>
               )}
-            </div>
-          </div>
+            </section>
+          </>
+        )}
+      </main>
 
-          {showQrModal && activeSession && (
-            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 50 }}>
-              <div className="glass-card" style={{ background: '#ffffff', maxWidth: '440px', width: '100%', padding: '26px', textAlign: 'center', position: 'relative' }}>
-                <button onClick={() => setShowQrModal(false)} style={{ position: 'absolute', top: '14px', right: '14px', background: 'none', border: 'none', cursor: 'pointer', color: '#475569' }}><X size={22} /></button>
-                <span className="badge badge-attending">100M RADIUS ONLY</span>
-                <h2 style={{ margin: '10px 0 4px', color: '#0c4a6e' }}>{activeSession.class.courseName}</h2>
-                <p style={{ margin: '0 0 14px', color: '#475569', fontSize: '0.9rem' }}>{activeSession.class.className} • Expires in <strong>{formatCountdown(remainingSeconds)}</strong></p>
-                <img src={activeSession.qrCodeData} alt="ZedDemoc QR" style={{ width: '250px', height: '250px', border: '4px solid #bae6fd', borderRadius: '14px', marginBottom: '12px' }} />
-                <div style={{ background: '#f0f9ff', padding: '10px', borderRadius: '8px', fontSize: '0.8rem', wordBreak: 'break-all', color: '#0369a1', marginBottom: '14px' }}>
-                  <strong>Fallback Physical Link:</strong><br />
-                  <a href={activeSession.fallbackUrl} target="_blank" rel="noreferrer" style={{ color: '#0284c7' }}>{activeSession.fallbackUrl}</a>
-                </div>
-                <button className="btn-whatsapp" style={{ width: '100%' }} onClick={handleWhatsAppShare}><Share2 size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />Share QR Link via WhatsApp</button>
-              </div>
-            </div>
-          )}
-        </>
+      <button type="button" className="workspace-help" aria-label="Attendance help" onClick={() => setShowHelp(true)}>?</button>
+
+      {showSessionPicker && (
+        <Modal title="Choose a course to start" onClose={() => setShowSessionPicker(false)}>
+          <p className="workspace-modal-copy">Your current location will become the centre of the 100m attendance boundary.</p>
+          <div className="workspace-picker-list">{classes.map((course) => (
+            <button type="button" key={course.id} onClick={() => handleStartSession(course)}>
+              <span><BookOpen size={20} /></span><strong>{course.courseName}</strong><small>{course.className} · Year {course.yearOfStudy}</small><ArrowRight size={18} />
+            </button>
+          ))}</div>
+        </Modal>
+      )}
+
+      {showQrModal && activeSession && (
+        <Modal title="Share session QR code" onClose={() => setShowQrModal(false)}>
+          <div className="workspace-qr-content">
+            <span className="workspace-live-badge"><i />100M CLASSROOM RANGE</span>
+            <h3>{activeSession.class.courseName}</h3>
+            <p>{activeSession.class.className} · Expires in <strong>{formatCountdown(remainingSeconds)}</strong></p>
+            <img src={activeSession.qrCodeData} alt="QR code for the active ZEDCLASS attendance session" />
+            <div className="workspace-fallback-link"><strong>Physical fallback link</strong><a href={activeSession.fallbackUrl} target="_blank" rel="noreferrer">{activeSession.fallbackUrl}</a></div>
+            <button type="button" className="btn-whatsapp" onClick={shareSession}><Share2 size={17} />Share via WhatsApp</button>
+          </div>
+        </Modal>
+      )}
+
+      {showNotifications && (
+        <Modal title="Notifications" onClose={() => setShowNotifications(false)}>
+          <p className="workspace-modal-copy">{activeSession ? `Your ${activeSession.class.courseName} session is live. ${liveRecords.length} student check-ins recorded.` : 'You’re all caught up. Session and attendance updates will appear here.'}</p>
+        </Modal>
+      )}
+
+      {showHelp && (
+        <Modal title="ZEDCLASS attendance help" onClose={() => setShowHelp(false)}>
+          <ul className="workspace-help-list">
+            <li>Start a class to create a unique session QR code.</li>
+            <li>Students must allow location access and remain within 100m of the classroom.</li>
+            <li>Sessions expire after 120 minutes. You can cancel or end and archive them at any time.</li>
+            <li>Use Attendance Intelligence to query your recorded attendance data.</li>
+          </ul>
+        </Modal>
       )}
     </div>
   );
