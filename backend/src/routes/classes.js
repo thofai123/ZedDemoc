@@ -21,6 +21,123 @@ router.get('/', authenticateLecturer, async (req, res) => {
   }
 });
 
+
+// GET /api/classes/overview?days=7
+// Lecturer-scoped totals and daily series for the dashboard.
+router.get('/overview', authenticateLecturer, async (req, res) => {
+  try {
+    const requestedDays = Number.parseInt(req.query.days, 10);
+    const days = Number.isFinite(requestedDays)
+      ? Math.min(365, Math.max(1, requestedDays))
+      : 7;
+    const now = new Date();
+    const since = new Date(now.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
+
+    const [classes, sessions] = await Promise.all([
+      prisma.class.findMany({
+        where: { lecturerId: req.lecturer.id },
+        include: { _count: { select: { sessions: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.attendanceSession.findMany({
+        where: {
+          class: { lecturerId: req.lecturer.id },
+          startedAt: { gte: since },
+        },
+        include: {
+          records: {
+            select: {
+              status: true,
+              totalMinutesInRange: true,
+              minutesOutOfRange: true,
+              randomChecksPassed: true,
+              manualLecturerEdit: true,
+            },
+          },
+        },
+        orderBy: { startedAt: 'asc' },
+      }),
+    ]);
+
+    const dateKey = (value) => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lusaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(value));
+
+    const dayLabel = (value) => new Intl.DateTimeFormat('en-ZM', {
+      timeZone: 'Africa/Lusaka',
+      weekday: 'short',
+    }).format(new Date(value));
+
+    const byDay = new Map();
+    for (let offset = days - 1; offset >= 0; offset -= 1) {
+      const date = new Date(now.getTime() - offset * 24 * 60 * 60 * 1000);
+      const key = dateKey(date);
+      byDay.set(key, { date: key, label: dayLabel(date), sessions: 0, checkIns: 0, attended: 0 });
+    }
+
+    const records = sessions.flatMap((session) => {
+      const day = byDay.get(dateKey(session.startedAt));
+      if (day) {
+        day.sessions += 1;
+        day.checkIns += session.records.length;
+        day.attended += session.records.filter((record) => record.status === 'ATTENDED').length;
+      }
+      return session.records;
+    });
+
+    const attended = records.filter((record) => record.status === 'ATTENDED');
+    const absent = records.filter((record) => record.status === 'ABSENT');
+    const attending = records.filter((record) => record.status === 'ATTENDING');
+    const totalMinutesInRange = records.reduce(
+      (sum, record) => sum + (record.totalMinutesInRange || 0),
+      0
+    );
+    const average = (total, count) => count ? Math.round((total / count) * 10) / 10 : 0;
+
+    res.json({
+      rangeDays: days,
+      generatedAt: now.toISOString(),
+      classes,
+      summary: {
+        courseCount: classes.length,
+        availableCourseSlots: Math.max(0, 5 - classes.length),
+        sessionsHeld: sessions.length,
+        totalCheckIns: records.length,
+        attended: attended.length,
+        absent: absent.length,
+        currentlyAttending: attending.length,
+        averageCheckInsPerSession: average(records.length, sessions.length),
+        averageMinutesInRange: average(totalMinutesInRange, records.length),
+        totalMinutesInRange,
+        leftOver15Minutes: records.filter(
+          (record) => record.status === 'ABSENT' && record.minutesOutOfRange > 15
+        ).length,
+        briefOutOfRangeExits: records.filter(
+          (record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15
+        ).length,
+        completed50To59Minutes: attended.filter(
+          (record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60
+        ).length,
+        completed60Minutes: attended.filter(
+          (record) => record.totalMinutesInRange >= 60
+        ).length,
+        manualEdits: records.filter((record) => record.manualLecturerEdit).length,
+        randomChecksPassed: records.reduce(
+          (sum, record) => sum + (record.randomChecksPassed || 0),
+          0
+        ),
+      },
+      attendanceByDay: Array.from(byDay.values()),
+    });
+  } catch (err) {
+    console.error('Dashboard overview error:', err.message);
+    res.status(500).json({ error: 'Failed to load dashboard overview.' });
+  }
+});
+
 // GET /api/classes/:id/metrics (Full historical lectures & attendance metrics per day)
 router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
   try {
