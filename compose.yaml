@@ -1,0 +1,38 @@
+name: zeddemoc-local
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: zeddemoc
+      POSTGRES_USER: zedclass
+      POSTGRES_PASSWORD: local-only-password
+    volumes:
+      - zeddemoc_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zedclass -d zeddemoc"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      args:
+        VITE_API_URL: /api
+    environment:
+      PORT: "5000"
+      DATABASE_URL: "postgresql://zedclass:local-only-password@db:5432/zeddemoc?schema=public"
+      JWT_SECRET: "local-development-secret-change-before-deploy"
+      ACADEMIC_CALENDAR_COUNTRY: Zambia
+    ports:
+      - "5000:5000"
+    volumes:
+      - zeddemoc_archives:/app/backend/archives
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  zeddemoc_postgres_data:
+  zeddemoc_archives:
