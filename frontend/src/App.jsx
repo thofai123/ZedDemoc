@@ -4,6 +4,7 @@ import { apiRequest } from './api';
 import LecturerDashboard from './components/LecturerDashboard';
 import StudentPortal from './components/StudentPortal';
 import Footer from './components/Footer';
+import GuestWorkspace from './components/GuestWorkspace';
 
 export default function App() {
   const params = new URLSearchParams(window.location.search);
@@ -12,6 +13,7 @@ export default function App() {
 
   // 'login' | 'register' | 'forgot'
   const [authMode, setAuthMode] = useState('login');
+  const [showAuthPage, setShowAuthPage] = useState(false);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -156,9 +158,30 @@ export default function App() {
     );
   }
 
+  if (!showAuthPage) {
+    return (
+      <div className="app-shell">
+        <GuestWorkspace
+          onLogin={() => {
+            switchAuthMode('login');
+            setShowAuthPage(true);
+          }}
+          onRegister={() => {
+            switchAuthMode('register');
+            setShowAuthPage(true);
+          }}
+        />
+        <Footer calendarYear={calendarYear} />
+      </div>
+    );
+  }
+
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
       <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '40px 20px', width: '100%' }}>
+        <button type="button" className="auth-back-link" onClick={() => setShowAuthPage(false)}>
+          ← Back to sample workspace
+        </button>
         <div style={{ textAlign: 'center', marginBottom: '36px' }}>
           <span className="badge badge-attending" style={{ marginBottom: '10px' }}>Zambia Smart Classroom Attendance Demo</span>
           <h1 style={{ margin: '0 0 10px', fontSize: '2.6rem', color: '#0c4a6e', letterSpacing: '-0.5px' }}>ZedDemoc</h1>
