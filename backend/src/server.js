@@ -20,7 +20,7 @@ app.use(express.json());
 
 app.get('/api/health', (req, res) => {
   res.json({
-    app: 'ZedDemoc',
+    app: 'ZEDCLASS',
     status: 'online',
     calendarYear: getZambianCalendarYear(),
     country: 'Zambia',
@@ -83,5 +83,5 @@ app.get(/^(?!\/api).*/, (req, res) => {
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`ZedDemoc Server running on port ${PORT}`);
+  console.log(`ZEDCLASS server listening on port ${PORT}`);
 });

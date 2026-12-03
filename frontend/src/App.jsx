@@ -62,9 +62,7 @@ export default function App() {
       });
       setOtpSent(true);
       setInfoMsg(res.message);
-      if (res.devCode) {
-        setOtpCode(res.devCode);
-      }
+
     } catch (err) {
       setError(err.message);
     } finally {

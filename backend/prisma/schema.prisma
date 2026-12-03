@@ -109,9 +109,12 @@ model SessionArchive {
 model EmailOtp {
   id        String   @id @default(uuid())
   email     String
-  code      String
+  codeHash String
   purpose   String   // "REGISTER" or "RESET_PASSWORD"
   expiresAt DateTime
   used      Boolean  @default(false)
+  attempts  Int      @default(0)
   createdAt DateTime @default(now())
+
+  @@index([email, purpose, createdAt])
 }

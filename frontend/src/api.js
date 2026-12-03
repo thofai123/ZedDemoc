@@ -1,4 +1,4 @@
-export const API_BASE = import.meta.env.VITE_API_URL || 'https://zeddemoc-backend-production.up.railway.app/api';
+export const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 export async function apiRequest(path, options = {}, token = null) {
   const headers = {
@@ -14,7 +14,7 @@ export async function apiRequest(path, options = {}, token = null) {
       headers,
     });
   } catch {
-    throw new Error('Cannot reach ZedDemoc server. Check your internet connection or wait 30s for Render to wake up.');
+    throw new Error('Cannot reach ZEDCLASS. Check your internet connection and try again.');
   }
 
   const rawText = await response.text();
