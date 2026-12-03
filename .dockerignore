@@ -6,3 +6,5 @@ frontend/dist
 backend/archives
 *.log
 *.zip
+
+backend/.claude/
