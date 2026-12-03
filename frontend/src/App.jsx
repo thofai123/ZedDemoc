@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { MailCheck } from 'lucide-react';
+
 import { apiRequest } from './api';
 import LecturerDashboard from './components/LecturerDashboard';
 import StudentPortal from './components/StudentPortal';
 import Footer from './components/Footer';
-import GuestWorkspace from './components/GuestWorkspace';
+import LecturerLanding from './components/LecturerLanding';
 
 export default function App() {
   const params = new URLSearchParams(window.location.search);
@@ -12,11 +12,12 @@ export default function App() {
   const isStudentRoute = window.location.pathname.startsWith('/student') || Boolean(studentToken);
 
   // 'login' | 'register' | 'forgot'
-  const [authMode, setAuthMode] = useState('login');
-  const [showAuthPage, setShowAuthPage] = useState(false);
+  const [authMode, setAuthMode] = useState('register');
+
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
@@ -75,6 +76,20 @@ export default function App() {
     e.preventDefault();
     setError('');
     setInfoMsg('');
+    if (authMode === 'register' || authMode === 'forgot') {
+      if (password.length < 8 || !/\d/.test(password) || !/[^A-Za-z0-9\s]/.test(password)) {
+        setError('Use at least 8 characters, including a number and a symbol.');
+        return;
+      }
+      if (authMode === 'register' && password !== confirmPassword) {
+        setError('Your passwords do not match.');
+        return;
+      }
+    }
+    if ((authMode === 'register' || authMode === 'forgot') && (!otpSent || otpCode.length !== 6)) {
+      setError('Request and enter your 6-digit email verification code first.');
+      return;
+    }
     setLoading(true);
 
     try {
@@ -139,7 +154,7 @@ export default function App() {
       <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
         <div>
           <header style={{ textAlign: 'center', paddingTop: '24px' }}>
-            <h1 style={{ margin: 0, color: '#0369a1', letterSpacing: '1px' }}>ZedDemoc</h1>
+            <h1 style={{ margin: 0, color: '#0369a1', letterSpacing: '1px' }}>ZEDCLASS</h1>
             <p style={{ margin: '4px 0 0', color: '#0284c7', fontSize: '0.88rem', fontWeight: 600 }}>Geofenced Student Attendance Portal</p>
           </header>
           <StudentPortal sessionToken={studentToken} />
@@ -159,161 +174,31 @@ export default function App() {
   }
 
 
+
   return (
-    <div className="app-shell">
-      <GuestWorkspace
-        onLogin={() => {
-          switchAuthMode('login');
-          setShowAuthPage(true);
-        }}
-        onRegister={() => {
-          switchAuthMode('register');
-          setShowAuthPage(true);
-        }}
+    <div className="landing-shell-wrap">
+      <LecturerLanding
+        authMode={authMode}
+        onModeChange={switchAuthMode}
+        fullName={fullName}
+        setFullName={setFullName}
+        email={email}
+        setEmail={setEmail}
+        password={password}
+        setPassword={setPassword}
+        confirmPassword={confirmPassword}
+        setConfirmPassword={setConfirmPassword}
+        otpCode={otpCode}
+        setOtpCode={setOtpCode}
+        otpSent={otpSent}
+        sendingOtp={sendingOtp}
+        onSendOtp={handleSendOtp}
+        onSubmit={handleLecturerAuth}
+        error={error}
+        infoMsg={infoMsg}
+        loading={loading}
       />
       <Footer calendarYear={calendarYear} />
-      {showAuthPage && (
-        <div
-          className="auth-modal-backdrop"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setShowAuthPage(false);
-          }}
-        >
-          <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
-            <header className="auth-modal-heading">
-              <div>
-                <span className="auth-modal-brand">ZEDCLASS</span>
-                <h2 id="auth-dialog-title">
-                  {authMode === 'register' ? 'Create your lecturer account' : authMode === 'forgot' ? 'Reset your password' : 'Lecturer sign in'}
-                </h2>
-              </div>
-              <button type="button" className="auth-modal-close" aria-label="Close" onClick={() => setShowAuthPage(false)}>×</button>
-            </header>
-
-            <div className="auth-modal-tabs" role="tablist" aria-label="Lecturer account options">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'login'}
-                className={authMode === 'login' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => switchAuthMode('login')}
-              >
-                Log in
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'register'}
-                className={authMode === 'register' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => switchAuthMode('register')}
-              >
-                Register
-              </button>
-            </div>
-
-            <p className="auth-modal-note">Lecturer accounts use Gmail, Outlook, or Yahoo email addresses.</p>
-
-            {error && <div className="auth-modal-message auth-modal-error" role="alert">{error}</div>}
-            {infoMsg && <div className="auth-modal-message auth-modal-success" role="status">{infoMsg}</div>}
-
-            <form onSubmit={handleLecturerAuth} autoComplete="on" className="auth-modal-form">
-              {authMode === 'register' && (
-                <label>
-                  <span>Full name</span>
-                  <input
-                    name="name"
-                    type="text"
-                    autoComplete="name"
-                    className="input-field"
-                    placeholder="e.g., Dr. Lighton Phiri"
-                    value={fullName}
-                    onChange={(event) => setFullName(event.target.value)}
-                    required
-                  />
-                </label>
-              )}
-
-              <label>
-                <span>Email address</span>
-                <div className="auth-modal-email-row">
-                  <input
-                    name="username"
-                    type="email"
-                    autoComplete="username email"
-                    className="input-field"
-                    placeholder="lecturer@gmail.com"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    required
-                  />
-                  {(authMode === 'register' || authMode === 'forgot') && (
-                    <button type="button" className="btn-secondary auth-modal-code-button" onClick={handleSendOtp} disabled={sendingOtp}>
-                      <MailCheck size={16} />
-                      {sendingOtp ? 'Sending…' : otpSent ? 'Resend code' : 'Send code'}
-                    </button>
-                  )}
-                </div>
-              </label>
-
-              {(authMode === 'register' || authMode === 'forgot') && (
-                <label>
-                  <span>6-digit email verification code</span>
-                  <input
-                    name="one-time-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    pattern="[0-9]{6}"
-                    className="input-field"
-                    placeholder="Enter the code sent to your email"
-                    value={otpCode}
-                    onChange={(event) => setOtpCode(event.target.value)}
-                    required
-                  />
-                </label>
-              )}
-
-              <label>
-                <span>{authMode === 'forgot' ? 'New password' : 'Password'}</span>
-                <input
-                  name="password"
-                  type="password"
-                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                  className="input-field"
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  required
-                />
-              </label>
-
-              {authMode === 'login' && (
-                <button type="button" className="auth-modal-forgot" onClick={() => switchAuthMode('forgot')}>
-                  Forgot password?
-                </button>
-              )}
-
-              <button type="submit" className="btn-primary auth-modal-submit" disabled={loading}>
-                {loading
-                  ? 'Please wait…'
-                  : authMode === 'register'
-                  ? 'Verify and create account'
-                  : authMode === 'forgot'
-                  ? 'Verify code and reset password'
-                  : 'Log in'}
-              </button>
-
-              {authMode === 'forgot' && (
-                <button type="button" className="btn-secondary" onClick={() => switchAuthMode('login')}>
-                  Back to log in
-                </button>
-              )}
-            </form>
-          </section>
-        </div>
-      )}
     </div>
   );
 }
