@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const prisma = require('../config/db');
 
@@ -22,7 +23,12 @@ function isValidCoordinatePair(lat, lng) {
 
 const router = express.Router();
 
-async function evaluateLocationPing(recordId, lat, lng, pingType) {
+function randomCheckDelayMs() {
+  return crypto.randomInt(5, 16) * 60 * 1000;
+}
+
+async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) {
+  const { allowRandomCheck = true } = options;
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: recordId },
     include: { session: true },
@@ -35,6 +41,8 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
       withinRange: false,
       totalMinutesInRange: record?.totalMinutesInRange || 0,
       minutesOutOfRange: record?.minutesOutOfRange || 0,
+      randomChecksPassed: record?.randomChecksPassed || 0,
+      nextRandomCheckAt: record?.nextRandomCheckAt || null,
     };
   }
 
@@ -46,6 +54,15 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
     Number(lng)
   );
   const isWithinRange = distance <= record.session.radiusMeters;
+  let randomChecksPassed = record.randomChecksPassed || 0;
+  let nextRandomCheckAt = record.nextRandomCheckAt
+    ? new Date(record.nextRandomCheckAt)
+    : new Date(eventTime.getTime() + randomCheckDelayMs());
+  const randomCheckDue = allowRandomCheck && nextRandomCheckAt <= eventTime;
+  if (randomCheckDue) {
+    nextRandomCheckAt = new Date(eventTime.getTime() + randomCheckDelayMs());
+    if (isWithinRange) randomChecksPassed += 1;
+  }
 
   await prisma.locationPing.create({
     data: {
@@ -54,7 +71,9 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
       longitude: Number(lng),
       distanceMeters: Math.round(distance),
       isWithinRange,
-      pingType: pingType || 'CONTINUOUS_WATCH',
+      pingType: randomCheckDue
+        ? 'RANDOM_CHECK'
+        : (['CONTINUOUS_WATCH', 'INTERVAL_13M', 'FIRST_15M', 'LAST_15M'].includes(pingType) ? pingType : 'CONTINUOUS_WATCH'),
       recordedAt: eventTime,
     },
   });
@@ -82,7 +101,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
   }
 
   let checkOutTime = record.checkOutTime;
-  if (status === 'ATTENDING' && totalMinutesInRange >= 60) {
+  if (status === 'ATTENDING' && totalMinutesInRange >= 60 && randomChecksPassed >= 2) {
     status = 'ATTENDED';
     checkOutTime = eventTime;
   }
@@ -95,6 +114,8 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
       lastPingTime: eventTime,
       lastKnownLat: Number(lat),
       lastKnownLng: Number(lng),
+      randomChecksPassed,
+      nextRandomCheckAt,
       status,
       checkOutTime,
     },
@@ -107,6 +128,8 @@ async function evaluateLocationPing(recordId, lat, lng, pingType) {
     withinRange: isWithinRange,
     totalMinutesInRange,
     minutesOutOfRange,
+    randomChecksPassed,
+    nextRandomCheckAt,
   };
 }
 
@@ -229,6 +252,8 @@ router.post('/checkin', async (req, res) => {
         status: 'ATTENDING',
         totalMinutesInRange: 0,
         minutesOutOfRange: 0,
+        randomChecksPassed: 0,
+        nextRandomCheckAt: new Date(now.getTime() + randomCheckDelayMs()),
       },
     });
 
@@ -251,6 +276,8 @@ router.post('/checkin', async (req, res) => {
       studentName: student.fullName,
       status: record.status,
       totalMinutesInRange: record.totalMinutesInRange,
+      randomChecksPassed: record.randomChecksPassed || 0,
+      nextRandomCheckAt: record.nextRandomCheckAt,
       remainingSeconds: Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000)),
       expiresAt: session.expiresAt,
     });
@@ -287,7 +314,8 @@ router.post('/sync-pings', async (req, res) => {
         recordId,
         ping.lat,
         ping.lng,
-        ping.pingType || 'OFFLINE_QUEUED'
+        ping.pingType || 'OFFLINE_QUEUED',
+        { allowRandomCheck: false }
       );
     }
     res.json({ syncedCount: pings.length, latest: latestResult });
@@ -299,6 +327,9 @@ router.post('/sync-pings', async (req, res) => {
 router.post('/checkout', async (req, res) => {
   try {
     const { recordId, lat, lng } = req.body;
+    if (!recordId || !isValidCoordinatePair(lat, lng)) {
+      return res.status(400).json({ error: 'recordId and valid GPS coordinates are required.' });
+    }
     const record = await prisma.attendanceRecord.findUnique({
       where: { id: recordId },
       include: { session: true },
@@ -311,6 +342,12 @@ router.post('/checkout', async (req, res) => {
     const distance = getDistanceMeters(record.session.centerLat, record.session.centerLng, Number(lat), Number(lng));
     if (distance > record.session.radiusMeters) {
       return res.status(403).json({ error: 'You must be within 100m of the lecturer to confirm attendance.' });
+    }
+
+    if ((record.randomChecksPassed || 0) < 2) {
+      return res.status(400).json({
+        error: `Two successful scheduled location checks are required (currently ${record.randomChecksPassed || 0}/2).`,
+      });
     }
 
     const now = new Date();

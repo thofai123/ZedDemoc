@@ -25,7 +25,7 @@ export default function StudentPortal({ sessionToken }) {
     return saved ? JSON.parse(saved) : null;
   });
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState(0);
-  const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, withinRange: true });
+  const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, randomChecksPassed: checkedInRecord?.randomChecksPassed || 0, withinRange: true });
   const [queuedCount, setQueuedCount] = useState(() => {
     const q = localStorage.getItem(queueStorageKey);
     return q ? JSON.parse(q).length : 0;
@@ -116,6 +116,8 @@ export default function StudentPortal({ sessionToken }) {
       localStorage.setItem(activeStorageKey, JSON.stringify({
         ...checkedInRecord,
         totalMinutesInRange: res.totalMinutesInRange,
+        randomChecksPassed: res.randomChecksPassed || 0,
+        nextRandomCheckAt: res.nextRandomCheckAt,
         status: res.status,
       }));
 
@@ -154,11 +156,16 @@ export default function StudentPortal({ sessionToken }) {
         localStorage.setItem(activeStorageKey, JSON.stringify({
           ...checkedInRecord,
           totalMinutesInRange: syncRes.latest.totalMinutesInRange,
+          randomChecksPassed: syncRes.latest.randomChecksPassed || 0,
+          nextRandomCheckAt: syncRes.latest.nextRandomCheckAt,
           status: syncRes.latest.status,
         }));
         if (syncRes.latest.status === 'ABSENT') {
           localStorage.removeItem(activeStorageKey);
           setGateError('Attendance Cancelled: Offline tracking logs showed you were outside the 100m range for over 15 minutes.');
+        } else if (syncRes.latest.status === 'ATTENDED') {
+          localStorage.removeItem(activeStorageKey);
+          setCheckedOutMessage(`Attendance completed (${syncRes.latest.totalMinutesInRange} verified minutes, ${syncRes.latest.randomChecksPassed}/2 scheduled checks). You have been logged out.`);
         }
       }
     } catch {
@@ -222,7 +229,7 @@ export default function StudentPortal({ sessionToken }) {
       });
       localStorage.setItem(activeStorageKey, JSON.stringify(res));
       setCheckedInRecord(res);
-      setLiveMetrics((prev) => ({ ...prev, totalMinutesInRange: res.totalMinutesInRange || 0 }));
+      setLiveMetrics((prev) => ({ ...prev, totalMinutesInRange: res.totalMinutesInRange || 0, randomChecksPassed: res.randomChecksPassed || 0 }));
       setSessionRemainingSeconds(res.remainingSeconds);
     } catch (err) {
       setFormError(err.message);
@@ -232,7 +239,7 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   async function handleManualCheckout() {
-    if ((liveMetrics.totalMinutesInRange || 0) < REQUIRED_ATTENDANCE_SECONDS / 60) return;
+    if ((liveMetrics.totalMinutesInRange || 0) < REQUIRED_ATTENDANCE_SECONDS / 60 || (liveMetrics.randomChecksPassed || 0) < 2) return;
     if (!navigator.geolocation || !checkedInRecord) return;
 
     navigator.geolocation.getCurrentPosition(
@@ -287,7 +294,9 @@ export default function StudentPortal({ sessionToken }) {
   if (checkedInRecord) {
     const verifiedMinutes = liveMetrics.totalMinutesInRange || 0;
     const lockRemainingSeconds = Math.max(0, REQUIRED_ATTENDANCE_SECONDS - verifiedMinutes * 60);
-    const isUnlocked = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60;
+    const randomChecksPassed = liveMetrics.randomChecksPassed || 0;
+    const waitingForChecks = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed < 2;
+    const isUnlocked = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed >= 2;
 
     return (
       <div className="glass-card" style={{ maxWidth: '480px', margin: '40px auto', padding: '28px', textAlign: 'center' }}>
@@ -308,10 +317,10 @@ export default function StudentPortal({ sessionToken }) {
           <div style={{ background: '#e0f2fe', padding: '12px', borderRadius: '12px' }}>
             <div style={{ fontSize: '0.78rem', color: '#0369a1', fontWeight: 700 }}>
               <Lock size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
-              {isUnlocked ? '50-Min Requirement Met' : 'Logout Unlocks In'}
+              {isUnlocked ? 'Attendance Requirements Met' : waitingForChecks ? 'Scheduled GPS Checks' : 'Logout Unlocks In'}
             </div>
             <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0c4a6e', marginTop: '4px' }}>
-              {isUnlocked ? 'UNLOCKED' : formatCountdown(lockRemainingSeconds)}
+              {isUnlocked ? 'READY' : waitingForChecks ? `${randomChecksPassed}/2 PASSED` : formatCountdown(lockRemainingSeconds)}
             </div>
           </div>
 
@@ -327,7 +336,7 @@ export default function StudentPortal({ sessionToken }) {
         </div>
 
         <div style={{ background: '#f8fafc', border: '1px solid #bae6fd', padding: '10px', borderRadius: '10px', fontSize: '0.84rem', color: '#334155', marginBottom: '16px' }}>
-          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / 100m max
+          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Location checks: <strong>{randomChecksPassed}/2</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / 100m max
           {queuedCount > 0 && (
             <div style={{ color: '#b45309', marginTop: '4px', fontWeight: 600 }}>
               {queuedCount} offline GPS ping(s) queued — will auto-sync immediately upon reconnection.
@@ -349,7 +358,9 @@ export default function StudentPortal({ sessionToken }) {
         >
           {isUnlocked
             ? 'Confirm Attendance & Log Out'
-            : `Locked Until 50 Mins Lapse (${Math.ceil(lockRemainingSeconds / 60)} mins left)`}
+            : waitingForChecks
+              ? `Waiting for scheduled location checks (${randomChecksPassed}/2)`
+              : `Locked Until 50 Mins Lapse (${Math.ceil(lockRemainingSeconds / 60)} mins left)`}
         </button>
       </div>
     );

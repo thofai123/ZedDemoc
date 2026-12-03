@@ -14,7 +14,7 @@ async function finalizeSessionRecords(sessionId, endTime = new Date()) {
         where: { id: rec.id },
         data: {
           totalMinutesInRange: finalMins,
-          status: finalMins >= 50 ? 'ATTENDED' : 'ABSENT',
+          status: finalMins >= 50 && rec.randomChecksPassed >= 2 ? 'ATTENDED' : 'ABSENT',
           checkOutTime: rec.checkOutTime || endTime,
         },
       });

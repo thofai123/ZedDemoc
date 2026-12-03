@@ -52,7 +52,7 @@ cron.schedule('* * * * *', async () => {
       await archiveSessionToZip(session.id);
     }
 
-    // 2. Enforce 15-minute out-of-range absence & 50-minute completion on active records
+    // 2. Enforce out-of-range absence and 60-minute completion after two successful random checks
     const activeRecords = await prisma.attendanceRecord.findMany({
       where: { status: 'ATTENDING', session: { isActive: true } },
     });
@@ -63,7 +63,7 @@ cron.schedule('* * * * *', async () => {
           where: { id: rec.id },
           data: { status: 'ABSENT' },
         });
-      } else if (rec.totalMinutesInRange >= 60) {
+      } else if (rec.totalMinutesInRange >= 60 && rec.randomChecksPassed >= 2) {
         await prisma.attendanceRecord.update({
           where: { id: rec.id },
           data: { status: 'ATTENDED', checkOutTime: now },
