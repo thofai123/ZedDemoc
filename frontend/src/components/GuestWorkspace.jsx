@@ -49,7 +49,7 @@ function StatCard({ icon: Icon, title, value, note, tone }) {
   );
 }
 
-function CourseCard({ course, onLogin }) {
+function CourseCard({ course, onStartClass }) {
   return (
     <article className="workspace-course" style={{ '--course-accent': course.color }}>
       <div className="workspace-course-top">
@@ -66,7 +66,7 @@ function CourseCard({ course, onLogin }) {
       </div>
       <div className="workspace-course-footer">
         <span><i />Ready for your next class</span>
-        <button type="button" onClick={onLogin}>Start class <ArrowRight size={19} /></button>
+        <button type="button" onClick={onStartClass}>Start class <ArrowRight size={19} /></button>
       </div>
     </article>
   );
@@ -77,6 +77,8 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
   const [query, setQuery] = useState('');
   const [sortByYear, setSortByYear] = useState(false);
   const [activeSection, setActiveSection] = useState('overview');
+  const [notice, setNotice] = useState('');
+  const [period, setPeriod] = useState(7);
 
   const today = new Intl.DateTimeFormat('en-GB', {
     day: 'numeric',
@@ -150,13 +152,14 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
       </aside>
 
       <main className="workspace-main" id="overview">
+        {notice && <div className="workspace-notice" role="status">{notice}<button type="button" aria-label="Dismiss message" onClick={() => setNotice("")}><X size={16} /></button></div>}
         <section className="workspace-hero">
           <div>
             <p className="workspace-eyebrow"><i />A LITTLE LESS ADMIN. A LOT MORE TEACHING.</p>
             <h1>Your classroom. Connected.</h1>
             <p className="workspace-hero-copy">Every course, every student, every session. All in one place.</p>
           </div>
-          <button type="button" className="workspace-primary-button" onClick={onRegister}><Plus size={22} />Add course</button>
+          <button type="button" className="workspace-primary-button" onClick={() => setNotice("Use Log in / Register to create a course in your lecturer workspace.")}><Plus size={22} />Add course</button>
         </section>
 
         <section className="workspace-sample-banner">
@@ -184,10 +187,10 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
             </div>
           </div>
           <div className="workspace-course-grid">
-            {courses.map((course) => <CourseCard key={course.code} course={course} onLogin={onLogin} />)}
+            {courses.map((course) => <CourseCard key={course.code} course={course} onStartClass={() => { visitSection("live-classroom"); setNotice("Log in from the top bar to start a live class."); }} />)}
             {courses.length === 0 && <p className="workspace-no-results">No courses match that search.</p>}
           </div>
-          <button type="button" className="workspace-add-course-tile" onClick={onRegister}>
+          <button type="button" className="workspace-add-course-tile" onClick={() => setNotice("Use Log in / Register to create a course in your lecturer workspace.")}>
             <span><Plus size={25} /></span>
             <strong>Make room for another course</strong>
             <small>1 of 5 course slots available</small>
@@ -203,7 +206,7 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
             </div>
             <h3>Your classroom is ready</h3>
             <p>Start a class to generate a QR code and watch attendance come to life.</p>
-            <button type="button" className="workspace-primary-button workspace-start-button" onClick={onLogin}><Play size={19} />Start a class</button>
+            <button type="button" className="workspace-primary-button workspace-start-button" onClick={() => setNotice("Log in from the top bar to start a live class.")}><Play size={19} />Start a class</button>
             <div className="workspace-session-rules"><span><Clock3 size={18} />120-minute sessions</span><i>·</i><span><ShieldCheck size={18} />100m range</span></div>
           </div>
         </section>
@@ -213,13 +216,13 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
           <p className="workspace-insights-label">ATTENDANCE INTELLIGENCE</p>
           <h2>Your records have a story.</h2>
           <p>Find patterns, explore totals, and understand your class at a glance.</p>
-          <button type="button" onClick={onLogin}>Explore insights <ArrowRight size={20} /></button>
+          <button type="button" onClick={() => visitSection("attendance-overview")}>Explore insights <ArrowRight size={20} /></button>
         </section>
 
         <section className="workspace-overview-panel" id="attendance-overview">
           <div className="workspace-overview-heading">
             <div><h2>Attendance overview</h2><p>A little perspective on your teaching week</p></div>
-            <button type="button" onClick={onLogin}>Last 7 days <ChevronRight size={18} /></button>
+            <button type="button" onClick={() => setPeriod((days) => days === 7 ? 30 : 7)}>Last {period} days <ChevronRight size={18} /></button>
           </div>
           <div className="workspace-chart-summary"><strong>0</strong><span>student check-ins</span><span className="workspace-legend"><i />Attendance</span></div>
           <div className="workspace-chart">
@@ -231,7 +234,7 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
         </section>
 
         <section className="workspace-recent-panel" id="recent-sessions">
-          <div className="workspace-panel-heading"><h2>Recent sessions</h2><button type="button" aria-label="View session archives" onClick={onLogin}><ArrowRight size={21} /></button></div>
+          <div className="workspace-panel-heading"><h2>Recent sessions</h2><button type="button" aria-label="View session archives" onClick={() => setNotice("Completed session archives will appear here after your first class.")}><ArrowRight size={21} /></button></div>
           <div className="workspace-recent-empty">
             <span><Archive size={27} /></span>
             <h3>A fresh start</h3>
@@ -240,7 +243,7 @@ export default function GuestWorkspace({ onLogin, onRegister }) {
         </section>
       </main>
 
-      <button type="button" className="workspace-help" aria-label="Get help" onClick={onLogin}>?</button>
+      <button type="button" className="workspace-help" aria-label="Get help" onClick={() => setNotice("Use the top bar to log in or register, then manage courses and attendance from your workspace.")}>?</button>
     </div>
   );
 }
