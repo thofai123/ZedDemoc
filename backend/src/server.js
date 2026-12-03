@@ -63,7 +63,7 @@ cron.schedule('* * * * *', async () => {
           where: { id: rec.id },
           data: { status: 'ABSENT' },
         });
-      } else if (rec.totalMinutesInRange >= 50) {
+      } else if (rec.totalMinutesInRange >= 60) {
         await prisma.attendanceRecord.update({
           where: { id: rec.id },
           data: { status: 'ATTENDED', checkOutTime: now },

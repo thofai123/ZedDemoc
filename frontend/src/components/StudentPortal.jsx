@@ -24,9 +24,8 @@ export default function StudentPortal({ sessionToken }) {
     const saved = localStorage.getItem(activeStorageKey);
     return saved ? JSON.parse(saved) : null;
   });
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState(0);
-  const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: 0, withinRange: true });
+  const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, withinRange: true });
   const [queuedCount, setQueuedCount] = useState(() => {
     const q = localStorage.getItem(queueStorageKey);
     return q ? JSON.parse(q).length : 0;
@@ -97,7 +96,6 @@ export default function StudentPortal({ sessionToken }) {
       lat,
       lng,
       pingType,
-      recordedAt: new Date().toISOString(),
     };
 
     if (!navigator.onLine) {
@@ -115,6 +113,11 @@ export default function StudentPortal({ sessionToken }) {
         body: JSON.stringify(payload),
       });
       setLiveMetrics(res);
+      localStorage.setItem(activeStorageKey, JSON.stringify({
+        ...checkedInRecord,
+        totalMinutesInRange: res.totalMinutesInRange,
+        status: res.status,
+      }));
 
       if (res.status === 'ABSENT') {
         localStorage.removeItem(activeStorageKey);
@@ -148,6 +151,11 @@ export default function StudentPortal({ sessionToken }) {
 
       if (syncRes.latest) {
         setLiveMetrics(syncRes.latest);
+        localStorage.setItem(activeStorageKey, JSON.stringify({
+          ...checkedInRecord,
+          totalMinutesInRange: syncRes.latest.totalMinutesInRange,
+          status: syncRes.latest.status,
+        }));
         if (syncRes.latest.status === 'ABSENT') {
           localStorage.removeItem(activeStorageKey);
           setGateError('Attendance Cancelled: Offline tracking logs showed you were outside the 100m range for over 15 minutes.');
@@ -162,11 +170,7 @@ export default function StudentPortal({ sessionToken }) {
     if (!checkedInRecord || checkedOutMessage || gateError) return;
 
     const timerTick = setInterval(() => {
-      const checkInMs = new Date(checkedInRecord.checkInTime).getTime();
       const nowMs = Date.now();
-      const elapsed = Math.max(0, Math.floor((nowMs - checkInMs) / 1000));
-      setElapsedSeconds(elapsed);
-
       if (checkedInRecord.expiresAt) {
         const rem = Math.max(0, Math.floor((new Date(checkedInRecord.expiresAt).getTime() - nowMs) / 1000));
         setSessionRemainingSeconds(rem);
@@ -228,7 +232,7 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   async function handleManualCheckout() {
-    if (elapsedSeconds < REQUIRED_ATTENDANCE_SECONDS) return;
+    if ((liveMetrics.totalMinutesInRange || 0) < REQUIRED_ATTENDANCE_SECONDS / 60) return;
     if (!navigator.geolocation || !checkedInRecord) return;
 
     navigator.geolocation.getCurrentPosition(
@@ -281,9 +285,9 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   if (checkedInRecord) {
-    const verifiedMinutes = Math.max(liveMetrics.totalMinutesInRange || 0, Math.floor(elapsedSeconds / 60));
-    const lockRemainingSeconds = Math.max(0, REQUIRED_ATTENDANCE_SECONDS - elapsedSeconds);
-    const isUnlocked = lockRemainingSeconds === 0;
+    const verifiedMinutes = liveMetrics.totalMinutesInRange || 0;
+    const lockRemainingSeconds = Math.max(0, REQUIRED_ATTENDANCE_SECONDS - verifiedMinutes * 60);
+    const isUnlocked = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60;
 
     return (
       <div className="glass-card" style={{ maxWidth: '480px', margin: '40px auto', padding: '28px', textAlign: 'center' }}>

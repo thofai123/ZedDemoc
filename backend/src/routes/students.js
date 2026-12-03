@@ -12,9 +12,17 @@ function getDistanceMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function isValidCoordinatePair(lat, lng) {
+  if (lat === undefined || lat === null || String(lat).trim() === '' || lng === undefined || lng === null || String(lng).trim() === '') return false;
+  const latitude = Number(lat);
+  const longitude = Number(lng);
+  return Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+}
+
 const router = express.Router();
 
-async function evaluateLocationPing(recordId, lat, lng, pingType, recordedAtIso) {
+async function evaluateLocationPing(recordId, lat, lng, pingType) {
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: recordId },
     include: { session: true },
@@ -30,7 +38,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, recordedAtIso)
     };
   }
 
-  const eventTime = recordedAtIso ? new Date(recordedAtIso) : new Date();
+  const eventTime = new Date(); // Server receipt time; never trust a browser clock for attendance credit.
   const distance = getDistanceMeters(
     record.session.centerLat,
     record.session.centerLng,
@@ -74,7 +82,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, recordedAtIso)
   }
 
   let checkOutTime = record.checkOutTime;
-  if (status === 'ATTENDING' && totalMinutesInRange >= 50) {
+  if (status === 'ATTENDING' && totalMinutesInRange >= 60) {
     status = 'ATTENDED';
     checkOutTime = eventTime;
   }
@@ -253,8 +261,11 @@ router.post('/checkin', async (req, res) => {
 
 router.post('/ping', async (req, res) => {
   try {
-    const { recordId, lat, lng, pingType, recordedAt } = req.body;
-    res.json(await evaluateLocationPing(recordId, lat, lng, pingType, recordedAt));
+    const { recordId, lat, lng, pingType } = req.body;
+    if (!recordId || !isValidCoordinatePair(lat, lng)) {
+      return res.status(400).json({ error: 'recordId and valid GPS coordinates are required.' });
+    }
+    res.json(await evaluateLocationPing(recordId, lat, lng, pingType));
   } catch (err) {
     res.status(500).json({ error: `Location ping failed: ${err.message}` });
   }
@@ -263,21 +274,23 @@ router.post('/ping', async (req, res) => {
 router.post('/sync-pings', async (req, res) => {
   try {
     const { recordId, pings } = req.body;
-    if (!recordId || !Array.isArray(pings)) {
-      return res.status(400).json({ error: 'recordId and pings array are required.' });
+    if (!recordId || !Array.isArray(pings) || pings.length > 500) {
+      return res.status(400).json({ error: 'recordId and a pings array of at most 500 items are required.' });
     }
-    const sorted = [...pings].sort((a, b) => new Date(a.recordedAt) - new Date(b.recordedAt));
+    if (!pings.every((ping) => ping && isValidCoordinatePair(ping.lat, ping.lng))) {
+      return res.status(400).json({ error: 'Every queued ping must contain valid GPS coordinates.' });
+    }
+
     let latestResult = null;
-    for (const p of sorted) {
+    for (const ping of pings) {
       latestResult = await evaluateLocationPing(
         recordId,
-        p.lat,
-        p.lng,
-        p.pingType || 'OFFLINE_QUEUED',
-        p.recordedAt
+        ping.lat,
+        ping.lng,
+        ping.pingType || 'OFFLINE_QUEUED'
       );
     }
-    res.json({ syncedCount: sorted.length, latest: latestResult });
+    res.json({ syncedCount: pings.length, latest: latestResult });
   } catch (err) {
     res.status(500).json({ error: `Failed to sync offline pings: ${err.message}` });
   }
