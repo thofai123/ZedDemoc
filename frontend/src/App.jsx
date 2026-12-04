@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-
+import { Capacitor } from '@capacitor/core';
+import AttendanceTracking from './native/attendanceTracking';
 import { apiRequest } from './api';
 import LecturerDashboard from './components/LecturerDashboard';
 import StudentPortal from './components/StudentPortal';
@@ -8,7 +9,8 @@ import LecturerLanding from './components/LecturerLanding';
 
 export default function App() {
   const params = new URLSearchParams(window.location.search);
-  const studentToken = params.get('token');
+  const [deepLinkStudentToken, setDeepLinkStudentToken] = useState(null);
+  const studentToken = params.get('token') || deepLinkStudentToken;
   const isStudentRoute = window.location.pathname.startsWith('/student') || Boolean(studentToken);
 
   // 'login' | 'register' | 'forgot'
@@ -32,6 +34,35 @@ export default function App() {
     return saved ? JSON.parse(saved) : null;
   });
   const [calendarYear, setCalendarYear] = useState(2026);
+
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'android') return undefined;
+    let mounted = true;
+    let listenerHandle;
+    const applyLaunchUrl = (url) => {
+      if (!url) return;
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'zedclass:' && parsed.hostname === 'session') {
+          const sessionToken = parsed.searchParams.get('token');
+          if (sessionToken && mounted) setDeepLinkStudentToken(sessionToken);
+        }
+      } catch {
+        // Ignore malformed external URLs and keep the app on its current screen.
+      }
+    };
+    AttendanceTracking.getLaunchUrl().then(({ url }) => applyLaunchUrl(url)).catch(() => {});
+    AttendanceTracking.addListener('sessionLinkOpened', ({ url }) => applyLaunchUrl(url))
+      .then((handle) => {
+        listenerHandle = handle;
+        if (!mounted) listenerHandle.remove();
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      listenerHandle?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     apiRequest('/health').then((res) => setCalendarYear(res.calendarYear)).catch(() => {});

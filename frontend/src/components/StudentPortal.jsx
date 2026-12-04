@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { MapPin, CheckCircle2, Clock, AlertTriangle, Lock, Wifi, WifiOff } from 'lucide-react';
-import { apiRequest, formatCountdown } from '../api';
+import AttendanceTracking from '../native/attendanceTracking';
+import { API_BASE, apiRequest, formatCountdown } from '../api';
 
 const REQUIRED_ATTENDANCE_SECONDS = 50 * 60;
 
@@ -16,6 +18,7 @@ function getAttendanceCountdownSeconds(record, nowMs = Date.now()) {
 export default function StudentPortal({ sessionToken }) {
   const queueStorageKey = `zeddemoc_ping_queue_${sessionToken}`;
   const activeStorageKey = `zeddemoc_student_active_${sessionToken}`;
+  const isAndroidApp = Capacitor.getPlatform() === 'android';
 
   const [coords, setCoords] = useState(null);
   const [sessionInfo, setSessionInfo] = useState(null);
@@ -35,6 +38,8 @@ export default function StudentPortal({ sessionToken }) {
   });
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState(0);
   const [attendanceCountdownSeconds, setAttendanceCountdownSeconds] = useState(() => getAttendanceCountdownSeconds(checkedInRecord));
+  const [backgroundTrackingState, setBackgroundTrackingState] = useState('idle');
+  const [backgroundTrackingMessage, setBackgroundTrackingMessage] = useState('');
   const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, randomChecksPassed: checkedInRecord?.randomChecksPassed || 0, withinRange: true });
   const [queuedCount, setQueuedCount] = useState(() => {
     const q = localStorage.getItem(queueStorageKey);
@@ -44,6 +49,68 @@ export default function StudentPortal({ sessionToken }) {
   const [checkedOutMessage, setCheckedOutMessage] = useState('');
 
   const lastSentTimestampRef = useRef(0);
+
+  useEffect(() => {
+    if (!isAndroidApp || !checkedInRecord) return undefined;
+    let mounted = true;
+    setBackgroundTrackingState('starting');
+    const apiBaseUrl = new URL(API_BASE, window.location.origin).toString().replace(/\/+$/, '');
+    AttendanceTracking.startTracking({
+      recordId: checkedInRecord.recordId,
+      sessionToken,
+      apiBaseUrl,
+      checkInTime: checkedInRecord.checkInTime,
+      expiresAt: checkedInRecord.expiresAt,
+      studentName: checkedInRecord.studentName,
+    }).then(() => {
+      if (mounted) setBackgroundTrackingState('active');
+    }).catch((err) => {
+      if (!mounted) return;
+      setBackgroundTrackingState('failed');
+      setBackgroundTrackingMessage('Android background tracking could not start. Keep this screen open while attendance is active. ' + err.message);
+    });
+    return () => { mounted = false; };
+  }, [isAndroidApp, checkedInRecord?.recordId, sessionToken]);
+
+  useEffect(() => {
+    if (!isAndroidApp || !checkedInRecord || checkedOutMessage || gateError) return undefined;
+    let mounted = true;
+    async function refreshNativeStatus() {
+      try {
+        const status = await AttendanceTracking.getStatus();
+        if (!mounted) return;
+        setQueuedCount(status.pendingCount || 0);
+        const trackingBlocked = status.lastError && /location permission|GPS provider|Turn on device location/i.test(status.lastError);
+        setBackgroundTrackingMessage(status.lastError || '');
+        setBackgroundTrackingState((current) => {
+          if (trackingBlocked) return /Turn on device location/i.test(status.lastError) ? 'needs-location' : 'failed';
+          if (status.isTracking) return 'active';
+          return current === 'active' || current === 'starting' ? 'stopped' : current;
+        });
+        if (!status.latest) return;
+        const latest = status.latest;
+        setLiveMetrics((previous) => ({ ...previous, ...latest }));
+        if (latest.status === 'ABSENT') {
+          localStorage.removeItem(activeStorageKey);
+          setGateError('Attendance Cancelled: Android location tracking verified more than 15 minutes outside the classroom range.');
+        } else if (latest.status === 'ATTENDED') {
+          localStorage.removeItem(activeStorageKey);
+          setCheckedOutMessage(`Attendance completed (${latest.totalMinutesInRange} verified minutes). You have been logged out.`);
+        } else if (latest.sessionActive === false) {
+          localStorage.removeItem(activeStorageKey);
+          setCheckedOutMessage('The class session has ended. Your attendance log has been finalized and you are logged out.');
+        }
+      } catch {
+        // The foreground service continues independently if the web view is temporarily unavailable.
+      }
+    }
+    refreshNativeStatus();
+    const statusTimer = setInterval(refreshNativeStatus, 5000);
+    return () => {
+      mounted = false;
+      clearInterval(statusTimer);
+    };
+  }, [isAndroidApp, checkedInRecord?.recordId, checkedOutMessage, gateError]);
 
   useEffect(() => {
     function handleOnline() {
@@ -205,7 +272,9 @@ export default function StudentPortal({ sessionToken }) {
     window.addEventListener('focus', updateCountdowns);
 
     let watchId = null;
-    if (navigator.geolocation) {
+    let heartbeat13Min = null;
+    const useWebLocationTracking = !isAndroidApp || backgroundTrackingState === 'failed' || backgroundTrackingState === 'stopped';
+    if (useWebLocationTracking && navigator.geolocation) {
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
           const now = Date.now();
@@ -217,24 +286,23 @@ export default function StudentPortal({ sessionToken }) {
         null,
         { enableHighAccuracy: true, maximumAge: 30000, timeout: 20000 }
       );
+      heartbeat13Min = setInterval(() => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => recordOrQueuePing(pos.coords.latitude, pos.coords.longitude, 'INTERVAL_13M'),
+          null,
+          { enableHighAccuracy: true }
+        );
+      }, 13 * 60 * 1000);
     }
-
-    const heartbeat13Min = setInterval(() => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => recordOrQueuePing(pos.coords.latitude, pos.coords.longitude, 'INTERVAL_13M'),
-        null,
-        { enableHighAccuracy: true }
-      );
-    }, 13 * 60 * 1000);
 
     return () => {
       clearInterval(timerTick);
       document.removeEventListener('visibilitychange', updateCountdowns);
       window.removeEventListener('focus', updateCountdowns);
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-      clearInterval(heartbeat13Min);
+      if (heartbeat13Min !== null) clearInterval(heartbeat13Min);
     };
-  }, [checkedInRecord, checkedOutMessage, gateError]);
+  }, [checkedInRecord, checkedOutMessage, gateError, isAndroidApp, backgroundTrackingState]);
 
   async function handleStudentSubmit(e) {
     e.preventDefault();
@@ -269,6 +337,9 @@ export default function StudentPortal({ sessionToken }) {
             method: 'POST',
             body: JSON.stringify({ recordId: checkedInRecord.recordId, lat: pos.coords.latitude, lng: pos.coords.longitude }),
           });
+          if (isAndroidApp) {
+            try { await AttendanceTracking.stopTracking(); } catch {}
+          }
           localStorage.removeItem(activeStorageKey);
           setCheckedOutMessage(res.message);
         } catch (err) {
@@ -319,12 +390,23 @@ export default function StudentPortal({ sessionToken }) {
 
     return (
       <div className="glass-card" style={{ maxWidth: '480px', margin: '40px auto', padding: '28px', textAlign: 'center' }}>
-        <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
           <span className="badge badge-attended">CONTINUOUS GPS LOCK ACTIVE</span>
           <span className="badge" style={{ background: isOnline ? '#dcfce7' : '#fef3c7', color: isOnline ? '#15803d' : '#b45309' }}>
             {isOnline ? <><Wifi size={12} style={{ verticalAlign: 'middle' }} /> Online</> : <><WifiOff size={12} style={{ verticalAlign: 'middle' }} /> Offline Queue ({queuedCount})</>}
           </span>
+          {isAndroidApp && (
+            <span className="badge" style={{ background: backgroundTrackingState === 'active' ? '#dcfce7' : backgroundTrackingState === 'failed' ? '#fee2e2' : '#fef3c7', color: backgroundTrackingState === 'active' ? '#15803d' : backgroundTrackingState === 'failed' ? '#b91c1c' : '#b45309' }}>
+              {backgroundTrackingState === 'active' ? 'Android background tracking active' : backgroundTrackingState === 'needs-location' ? 'Turn on location to resume checks' : backgroundTrackingState === 'failed' ? 'Background tracking unavailable' : backgroundTrackingState === 'stopped' ? 'Background tracking stopped' : 'Starting background tracking…'}
+            </span>
+          )}
         </div>
+
+        {isAndroidApp && backgroundTrackingMessage && (
+          <div role={'status'} style={{ background: backgroundTrackingState === 'needs-location' ? '#fef3c7' : '#eff6ff', color: backgroundTrackingState === 'needs-location' ? '#92400e' : '#1e3a5f', borderRadius: '10px', padding: '10px', marginBottom: '14px', fontSize: '0.84rem' }}>
+            {backgroundTrackingMessage}
+          </div>
+        )}
 
         <CheckCircle2 size={40} color="#16a34a" style={{ marginBottom: '8px' }} />
         <h2 style={{ margin: '0 0 8px', color: '#0c4a6e', fontSize: '1.2rem' }}>{checkedInRecord.message}</h2>
@@ -393,6 +475,12 @@ export default function StudentPortal({ sessionToken }) {
       <span className="badge badge-attended">Within Range ({sessionInfo.distanceMeters}m / 100m max)</span>
       <h2 style={{ margin: '10px 0 4px', color: '#0c4a6e' }}>{sessionInfo.courseName} ({sessionInfo.className})</h2>
       <p style={{ margin: '0 0 18px', color: '#475569', fontSize: '0.88rem' }}>Session Timer: <strong>{formatCountdown(sessionRemainingSeconds)}</strong></p>
+      {!isAndroidApp && /Android/i.test(navigator.userAgent) && (
+        <div style={{ margin: '0 0 18px', padding: '12px', border: '1px solid #bfdbfe', borderRadius: '10px', background: '#eff6ff', color: '#1e3a5f', fontSize: '0.88rem' }}>
+          For location checks while you switch apps, open this session in the ZEDCLASS Android app.{' '}
+          <a href={`zedclass://session?token=${encodeURIComponent(sessionToken)}`} style={{ color: '#245ee6', fontWeight: 700 }}>Open in Android app</a>
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: '8px', marginBottom: '18px' }}>
         <button type="button" className={!isFirstTime ? 'btn-primary' : 'btn-secondary'} style={{ flex: 1 }} onClick={() => setIsFirstTime(false)}>Returning Student</button>

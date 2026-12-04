@@ -28,7 +28,7 @@ function randomCheckDelayMs() {
 }
 
 async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) {
-  const { allowRandomCheck = true } = options;
+  const { allowRandomCheck = true, capturedAt = null } = options;
   const record = await prisma.attendanceRecord.findUnique({
     where: { id: recordId },
     include: { session: true },
@@ -46,7 +46,24 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
     };
   }
 
-  const eventTime = new Date(); // Server receipt time; never trust a browser clock for attendance credit.
+  const serverNow = new Date();
+  const eventTime = capturedAt ? new Date(capturedAt) : serverNow;
+  if (!Number.isFinite(eventTime.getTime()) || eventTime > new Date(serverNow.getTime() + 60_000) || eventTime < new Date(record.checkInTime)) {
+    throw new Error('Location sample time is invalid.');
+  }
+  if (eventTime > new Date(record.session.expiresAt)) {
+    return {
+      status: record.status,
+      sessionActive: false,
+      distanceMeters: 0,
+      withinRange: false,
+      totalMinutesInRange: record.totalMinutesInRange || 0,
+      minutesOutOfRange: record.minutesOutOfRange || 0,
+      randomChecksPassed: record.randomChecksPassed || 0,
+      nextRandomCheckAt: record.nextRandomCheckAt || null,
+    };
+  }
+
   const distance = getDistanceMeters(
     record.session.centerLat,
     record.session.centerLng,
@@ -54,6 +71,19 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
     Number(lng)
   );
   const isWithinRange = distance <= record.session.radiusMeters;
+  if (capturedAt && record.lastPingTime && eventTime <= new Date(record.lastPingTime)) {
+    return {
+      status: record.status,
+      sessionActive: record.session.isActive && serverNow <= new Date(record.session.expiresAt),
+      distanceMeters: Math.round(distance),
+      withinRange: isWithinRange,
+      totalMinutesInRange: record.totalMinutesInRange || 0,
+      minutesOutOfRange: record.minutesOutOfRange || 0,
+      randomChecksPassed: record.randomChecksPassed || 0,
+      nextRandomCheckAt: record.nextRandomCheckAt || null,
+      duplicate: true,
+    };
+  }
   let randomChecksPassed = record.randomChecksPassed || 0;
   let nextRandomCheckAt = record.nextRandomCheckAt
     ? new Date(record.nextRandomCheckAt)
@@ -123,7 +153,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
 
   return {
     status,
-    sessionActive: record.session.isActive && new Date() <= new Date(record.session.expiresAt),
+    sessionActive: record.session.isActive && serverNow <= new Date(record.session.expiresAt),
     distanceMeters: Math.round(distance),
     withinRange: isWithinRange,
     totalMinutesInRange,
@@ -327,6 +357,18 @@ router.post('/sync-pings', async (req, res) => {
     if (!pings.every((ping) => ping && isValidCoordinatePair(ping.lat, ping.lng))) {
       return res.status(400).json({ error: 'Every queued ping must contain valid GPS coordinates.' });
     }
+    const hasCaptureTimes = pings.some((ping) => ping.capturedAt !== undefined && ping.capturedAt !== null);
+    if (hasCaptureTimes) {
+      let previousCaptureMs = 0;
+      const nowMs = Date.now();
+      for (const ping of pings) {
+        const capturedMs = typeof ping.capturedAt === 'number' ? ping.capturedAt : Date.parse(ping.capturedAt);
+        if (!Number.isFinite(capturedMs) || capturedMs <= previousCaptureMs || capturedMs > nowMs + 60_000) {
+          return res.status(400).json({ error: 'Offline location samples must have valid, increasing capture times.' });
+        }
+        previousCaptureMs = capturedMs;
+      }
+    }
 
     let latestResult = null;
     for (const ping of pings) {
@@ -335,7 +377,7 @@ router.post('/sync-pings', async (req, res) => {
         ping.lat,
         ping.lng,
         ping.pingType || 'OFFLINE_QUEUED',
-        { allowRandomCheck: false }
+        { allowRandomCheck: false, capturedAt: ping.capturedAt || null }
       );
     }
     res.json({ syncedCount: pings.length, latest: latestResult });
