@@ -1,7 +1,7 @@
 const express = require('express');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
-const { getZambianCalendarYear } = require('../utils/helpers');
+const { getZambianCalendarYear, summarizeAttendanceRecords } = require('../utils/helpers');
 
 const router = express.Router();
 
@@ -201,11 +201,13 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
       return {
         id: s.id,
         dateLabel: start.toLocaleDateString('en-ZM', {
+          timeZone: 'Africa/Lusaka',
           weekday: 'short',
           year: 'numeric',
           month: 'short',
           day: 'numeric',
         }),
+        attendanceInsights: summarizeAttendanceRecords(s.records),
         startedAt: s.startedAt,
         endedAt: !s.isActive || rawEnd < now ? s.expiresAt : null,
         isActive: s.isActive && rawEnd > now,
@@ -218,6 +220,8 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
         records: s.records,
       };
     });
+
+    const courseAttendanceInsights = summarizeAttendanceRecords(targetClass.sessions.flatMap((session) => session.records));
 
     res.json({
       classInfo: {
@@ -234,6 +238,7 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
         avgLectureDurationMins:
           sessions.length > 0 ? Math.round(totalDurationMins / sessions.length) : 0,
       },
+      attendanceInsights: courseAttendanceInsights,
       sessions,
     });
   } catch (err) {

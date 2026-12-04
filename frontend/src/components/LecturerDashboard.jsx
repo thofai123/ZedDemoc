@@ -19,19 +19,38 @@ const navItems = [
 const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
 const OFFLINE_MARKS_STORAGE_KEY = 'zeddemoc_pending_manual_marks';
 
-function StatCard({ icon: Icon, title, value, note, tone }) {
-  return (
-    <article className="workspace-stat">
-      <div className="workspace-stat-heading">
-        <span>{title}</span>
-        <span className={`workspace-stat-icon ${tone}`}><Icon size={22} /></span>
-      </div>
-      <strong className="workspace-stat-value">{value}</strong>
-      <span className="workspace-stat-note">{note}</span>
-    </article>
-  );
+function zambiaDateKey(value = new Date()) {
+  const values = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lusaka', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(value).map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
+function formatZambianDate(value) {
+  return new Intl.DateTimeFormat('en-ZM', {
+    timeZone: 'Africa/Lusaka', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+  }).format(new Date(value));
+}
+
+function formatZambianTime(value) {
+  return value ? new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Lusaka', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(new Date(value)) : '—';
+}
+
+function StatCard({ icon: Icon, title, value, note, tone, onClick }) {
+  return (
+    <button type="button" className="workspace-stat workspace-stat-button" onClick={onClick} aria-label={`${title}: ${value}. ${note}. Open details.`}>
+      <span className="workspace-stat-heading">
+        <span>{title}</span>
+        <span className={`workspace-stat-icon ${tone}`}><Icon size={22} /></span>
+      </span>
+      <strong className="workspace-stat-value">{value}</strong>
+      <span className="workspace-stat-note">{note}</span>
+      <span className="workspace-stat-hint">View details <ArrowRight size={15} /></span>
+    </button>
+  );
+}
 function Modal({ title, onClose, children }) {
   return (
     <div className="workspace-modal-backdrop" role="presentation" onMouseDown={(event) => {
@@ -69,6 +88,13 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [showQrModal, setShowQrModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [dashboardDetail, setDashboardDetail] = useState(null);
+  const [historySessions, setHistorySessions] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [selectedHistoryDate, setSelectedHistoryDate] = useState(() => zambiaDateKey());
+  const [courseMetrics, setCourseMetrics] = useState(null);
+  const historyRequestRef = useRef(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
   const [offlineStudentId, setOfflineStudentId] = useState('');
@@ -222,6 +248,24 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     return merged;
   }, [activeSession?.id, liveRecords, pendingOfflineMarks]);
 
+  const historyCheckIns = useMemo(() => historySessions
+    .flatMap((session) => session.records.map((record) => ({ ...record, session })))
+    .sort((a, b) => new Date(b.checkInTime) - new Date(a.checkInTime)), [historySessions]);
+  const archiveGroups = useMemo(() => {
+    const sorted = [...archives].sort((a, b) => {
+      const startA = new Date(a.session?.startedAt || a.createdAt).getTime();
+      const startB = new Date(b.session?.startedAt || b.createdAt).getTime();
+      return startB - startA || (a.session?.class?.courseName || '').localeCompare(b.session?.class?.courseName || '');
+    });
+    const groups = new Map();
+    for (const archive of sorted) {
+      const startedAt = archive.session?.startedAt || archive.createdAt;
+      const dateKey = zambiaDateKey(startedAt);
+      if (!groups.has(dateKey)) groups.set(dateKey, { dateKey, label: formatZambianDate(startedAt), archives: [] });
+      groups.get(dateKey).archives.push(archive);
+    }
+    return Array.from(groups.values());
+  }, [archives]);
   const summary = overview?.summary || {};
   const chartDays = overview?.attendanceByDay || [];
   const chartMax = Math.max(1, ...chartDays.map((day) => day.checkIns || 0));
@@ -467,12 +511,57 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     window.open(`https://wa.me/?text=${message}`, '_blank', 'noopener,noreferrer');
   }
 
-  function openCourseInsights(course) {
-    setAiCourseId(course.id);
-    setAiPrompt('');
-    visitSection('attendance-overview');
+  async function openSessionHistory(type, date = null) {
+    if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const requestId = ++historyRequestRef.current;
+    if (date) setSelectedHistoryDate(date);
+    setDashboardDetail({ type });
+    setHistorySessions([]);
+    setHistoryError('');
+    setHistoryLoading(true);
+    try {
+      const query = date
+        ? `?date=${encodeURIComponent(date)}`
+        : `?days=${rangeDays}`;
+      const data = await apiRequest(`/sessions/history${query}`, {}, token);
+      if (requestId === historyRequestRef.current) setHistorySessions(data.sessions || []);
+    } catch (err) {
+      if (requestId === historyRequestRef.current) setHistoryError(err.message);
+    } finally {
+      if (requestId === historyRequestRef.current) setHistoryLoading(false);
+    }
   }
 
+  function handleStatCardClick(type) {
+    if (type === 'courses') {
+      visitSection('courses');
+    } else if (type === 'sessions' || type === 'checkins') {
+      openSessionHistory(type);
+    } else {
+      setDashboardDetail({ type: 'average' });
+    }
+  }
+
+  function openSessionDetail(session) {
+    setDashboardDetail({ type: 'session', session });
+  }
+
+  async function openCourseInsights(course) {
+    const requestId = ++historyRequestRef.current;
+    setAiCourseId(course.id);
+    setDashboardDetail({ type: 'course', course });
+    setCourseMetrics(null);
+    setHistoryError('');
+    setHistoryLoading(true);
+    try {
+      const data = await apiRequest('/classes/' + encodeURIComponent(course.id) + '/metrics', {}, token);
+      if (requestId === historyRequestRef.current) setCourseMetrics(data);
+    } catch (err) {
+      if (requestId === historyRequestRef.current) setHistoryError(err.message);
+    } finally {
+      if (requestId === historyRequestRef.current) setHistoryLoading(false);
+    }
+  }
   const showSetupWizard = () => {
     setEditingClass(null);
     setShowWizard(true);
@@ -498,7 +587,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
           <span className="workspace-crumb-chevron">/</span><strong>Workspace</strong><ChevronRight size={17} className="workspace-crumb-chevron" /><span>Overview</span>
         </div>
         <div className="workspace-topbar-right">
-          <span className="workspace-date"><CalendarDays size={20} />{today}</span>
+          <button type="button" className="workspace-date workspace-date-button" onClick={() => openSessionHistory('date', selectedHistoryDate)} aria-label="Open attendance history for a date"><CalendarDays size={20} />{today}</button>
           <span className="workspace-topbar-divider" />
           <button type="button" className="workspace-icon-button" aria-label="Notifications" onClick={() => setShowNotifications(true)}><Bell size={22} /></button>
           <button type="button" className="workspace-logout" onClick={onLogout}><LogOut size={17} />Log out</button>
@@ -557,14 +646,13 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
               </div>
             )}
 
-            <section className="workspace-stats" aria-label="Attendance summary">
-              <StatCard icon={BookOpen} title="My courses" value={String(summary.courseCount ?? classes.length).padStart(2, '0')} note={`${summary.availableCourseSlots ?? Math.max(0, 5 - classes.length)} course slots available`} tone="blue" />
-              <StatCard icon={CalendarDays} title="Sessions held" value={String(summary.sessionsHeld || 0).padStart(2, '0')} note={`During the last ${rangeDays} days`} tone="purple" />
-              <StatCard icon={Users} title="Student check-ins" value={String(summary.totalCheckIns || 0).padStart(2, '0')} note={`${summary.attended || 0} completed attendance`} tone="teal" />
-              <StatCard icon={ChartNoAxesCombined} title="Average attendance" value={String(summary.averageCheckInsPerSession ?? 0)} note="Check-ins per session" tone="amber" />
+                        <section className="workspace-stats" aria-label="Attendance summary">
+              <StatCard icon={BookOpen} title="My courses" value={String(summary.courseCount ?? classes.length).padStart(2, '0')} note={`${summary.availableCourseSlots ?? Math.max(0, 5 - classes.length)} course slots available`} tone="blue" onClick={() => handleStatCardClick('courses')} />
+              <StatCard icon={CalendarDays} title="Sessions held" value={String(summary.sessionsHeld || 0).padStart(2, '0')} note={`During the last ${rangeDays} days`} tone="purple" onClick={() => handleStatCardClick('sessions')} />
+              <StatCard icon={Users} title="Student check-ins" value={String(summary.totalCheckIns || 0).padStart(2, '0')} note={`${summary.attended || 0} completed attendance`} tone="teal" onClick={() => handleStatCardClick('checkins')} />
+              <StatCard icon={ChartNoAxesCombined} title="Average attendance" value={String(summary.averageCheckInsPerSession ?? 0)} note="Check-ins per session" tone="amber" onClick={() => handleStatCardClick('average')} />
             </section>
-
-            <section className="workspace-section" id="courses">
+<section className="workspace-section" id="courses">
               <div className="workspace-section-heading">
                 <h2>My courses <span>{classes.length} / 5</span></h2>
                 <div className="workspace-course-tools">
@@ -574,7 +662,20 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
               </div>
               <div className="workspace-course-grid">
                 {visibleClasses.map((course, index) => (
-                  <article className="workspace-course" style={{ '--course-accent': accents[index % accents.length] }} key={course.id}>
+                  <article
+                    className="workspace-course workspace-course-clickable"
+                    style={{ '--course-accent': accents[index % accents.length] }}
+                    key={course.id}
+                    tabIndex={0}
+                    aria-label={'Open insights for ' + course.courseName}
+                    onClick={(event) => { if (!event.target.closest('button')) openCourseInsights(course); }}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        openCourseInsights(course);
+                      }
+                    }}
+                  >
                     <div className="workspace-course-top">
                       <span className="workspace-course-icon"><BookOpen size={29} /></span>
                       <span className="workspace-course-code">Year {course.yearOfStudy}</span>
@@ -727,12 +828,17 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                 <div className="workspace-recent-empty"><span><Archive size={26} /></span><h3>No archived sessions yet</h3><p>End a class to create its downloadable attendance archive.</p></div>
               ) : (
                 <div className="workspace-archive-list">
-                  {archives.map((archive) => (
-                    <article className="workspace-archive-item" key={archive.id}>
-                      <span><Archive size={21} /></span>
-                      <div><strong>{archive.session?.class?.courseName || archive.fileName}</strong><p>{archive.session?.class?.className || 'Class'} · {new Date(archive.createdAt).toLocaleDateString('en-GB')} · Calendar year {archive.calendarYear}</p></div>
-                      <button type="button" className="btn-secondary" onClick={() => handleDownloadArchive(archive)}><Download size={16} />Download ZIP</button>
-                    </article>
+                  {archiveGroups.map((group) => (
+                    <section className="workspace-archive-day" key={group.dateKey}>
+                      <h3>{group.label}</h3>
+                      {group.archives.map((archive) => (
+                        <article className="workspace-archive-item" key={archive.id}>
+                          <span><Archive size={21} /></span>
+                          <div><strong>{archive.session?.class?.courseName || archive.fileName}</strong><p>{archive.session?.class?.className || 'Class'} · {formatZambianTime(archive.session?.startedAt || archive.createdAt)} CAT · Calendar year {archive.calendarYear}</p></div>
+                          <button type="button" className="btn-secondary" onClick={() => handleDownloadArchive(archive)}><Download size={16} />Download ZIP</button>
+                        </article>
+                      ))}
+                    </section>
                   ))}
                 </div>
               )}
@@ -743,6 +849,157 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
       <button type="button" className="workspace-help" aria-label="Attendance help" onClick={() => setShowHelp(true)}>?</button>
 
+      {dashboardDetail && (
+        <Modal
+          title={dashboardDetail.type === 'date'
+            ? 'Attendance · ' + formatZambianDate(new Date(selectedHistoryDate + 'T12:00:00+02:00'))
+            : dashboardDetail.type === 'sessions'
+              ? 'Sessions held · last ' + rangeDays + ' days'
+              : dashboardDetail.type === 'checkins'
+                ? 'Student attendance · last ' + rangeDays + ' days'
+                : dashboardDetail.type === 'average'
+                  ? 'Attendance averages and completions'
+                  : dashboardDetail.type === 'course'
+                    ? dashboardDetail.course.courseName + ' insights'
+                    : (dashboardDetail.session?.class?.courseName || courseMetrics?.classInfo?.courseName || 'Session') + ' attendance'}
+          onClose={() => setDashboardDetail(null)}
+        >
+          {(dashboardDetail.type === 'date' || dashboardDetail.type === 'sessions' || dashboardDetail.type === 'checkins') && (
+            <>
+              {dashboardDetail.type === 'date' && (
+                <label className="workspace-history-date-control">
+                  <span>Choose a date in Zambia</span>
+                  <input type="date" value={selectedHistoryDate} max={zambiaDateKey()} onChange={(event) => { if (event.target.value) openSessionHistory('date', event.target.value); }} />
+                  <small>Session times are shown in Central Africa Time (CAT).</small>
+                </label>
+              )}
+              {historyLoading && <p className="workspace-detail-state">Loading attendance records…</p>}
+              {historyError && <p className="workspace-detail-error" role="alert">{historyError}</p>}
+              {!historyLoading && !historyError && dashboardDetail.type === 'checkins' && (
+                historyCheckIns.length === 0
+                  ? <p className="workspace-detail-state">No student check-ins in this period.</p>
+                  : <div className="workspace-detail-list">{historyCheckIns.map(({ session, ...record }) => (
+                    <article className="workspace-detail-record" key={record.id}>
+                      <div className="workspace-detail-record-main">
+                        <strong>{record.student.fullName}</strong>
+                        <span>{record.student.studentId} · {session.class.courseName}</span>
+                        <small>{formatZambianDate(session.startedAt)} · Check-in {formatZambianTime(record.checkInTime)} · Check-out {formatZambianTime(record.checkOutTime)}</small>
+                      </div>
+                      <div className="workspace-detail-record-result">
+                        <span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span>
+                        <strong>{record.totalMinutesInRange} min attended</strong>
+                      </div>
+                    </article>
+                  ))}</div>
+              )}
+              {!historyLoading && !historyError && dashboardDetail.type !== 'checkins' && (
+                historySessions.length === 0
+                  ? <p className="workspace-detail-state">No sessions were recorded on this date.</p>
+                  : <div className="workspace-detail-list">{historySessions.map((session) => (
+                    <article className="workspace-detail-session" key={session.id}>
+                      <div>
+                        <strong>{session.class.courseName}</strong>
+                        <span>{session.class.className} · {formatZambianDate(session.startedAt)} · Started {formatZambianTime(session.startedAt)}</span>
+                        <small>{session.totalStudents} check-ins · {session.attendedCount} attended · {session.absentCount} absent · {session.durationMinutes} minute session</small>
+                      </div>
+                      <div className="workspace-detail-session-actions">
+                        {session.isActive && <span className="workspace-live-badge"><i />LIVE</span>}
+                        {session.archive && <button type="button" className="btn-secondary" onClick={() => handleDownloadArchive(session.archive)}><Download size={15} />ZIP</button>}
+                        <button type="button" className="btn-secondary" onClick={() => openSessionDetail(session)}>Attendance details</button>
+                      </div>
+                    </article>
+                  ))}</div>
+              )}
+            </>
+          )}
+
+          {dashboardDetail.type === 'average' && (
+            <div className="workspace-detail-content">
+              <p className="workspace-modal-copy">Based on the last {rangeDays} days of recorded sessions.</p>
+              <div className="workspace-detail-metrics">
+                <div><strong>{summary.averageCheckInsPerSession ?? 0}</strong><span>Check-ins per session</span></div>
+                <div><strong>{summary.averageMinutesInRange ?? 0}</strong><span>Average minutes in range</span></div>
+                <div><strong>{summary.totalMinutesInRange || 0}</strong><span>Total minutes attended</span></div>
+                <div><strong>{summary.attended || 0}</strong><span>Completed attendance</span></div>
+                <div><strong>{summary.absent || 0}</strong><span>Absences</span></div>
+                <div><strong>{summary.currentlyAttending || 0}</strong><span>Currently attending</span></div>
+                <div><strong>{summary.briefOutOfRangeExits || 0}</strong><span>Brief out-of-range exits</span></div>
+                <div><strong>{(summary.completed50To59Minutes || 0) + (summary.completed60Minutes || 0)}</strong><span>50–60 minute completions</span></div>
+              </div>
+              <button type="button" className="workspace-text-button" onClick={() => openSessionHistory('checkins')}>View student attendance details <ArrowRight size={16} /></button>
+            </div>
+          )}
+
+          {dashboardDetail.type === 'course' && (
+            <div className="workspace-detail-content">
+              {historyLoading && <p className="workspace-detail-state">Loading course history…</p>}
+              {historyError && <p className="workspace-detail-error" role="alert">{historyError}</p>}
+              {!historyLoading && !historyError && courseMetrics && (
+                <>
+                  <p className="workspace-modal-copy">{courseMetrics.classInfo.className} · Year {courseMetrics.classInfo.yearOfStudy} · Calendar year {courseMetrics.classInfo.calendarYear}</p>
+                  <div className="workspace-detail-metrics">
+                    <div><strong>{courseMetrics.summary.totalLectures}</strong><span>Sessions held</span></div>
+                    <div><strong>{courseMetrics.summary.totalCheckIns}</strong><span>Student check-ins</span></div>
+                    <div><strong>{courseMetrics.summary.totalCompletedAttendance}</strong><span>Completed attendance</span></div>
+                    <div><strong>{courseMetrics.summary.avgLectureDurationMins}</strong><span>Average session minutes</span></div>
+                    <div><strong>{courseMetrics.attendanceInsights?.averageMinutesInRange ?? 0}</strong><span>Average student minutes</span></div>
+                    <div><strong>{courseMetrics.attendanceInsights?.absent ?? 0}</strong><span>Absences</span></div>
+                    <div><strong>{courseMetrics.attendanceInsights?.briefOutOfRangeExits ?? 0}</strong><span>Brief exits under 15 min</span></div>
+                    <div><strong>{(courseMetrics.attendanceInsights?.completed50To59Minutes ?? 0) + (courseMetrics.attendanceInsights?.completed60Minutes ?? 0)}</strong><span>50–60 minute completions</span></div>
+                  </div>
+                  <h3 className="workspace-detail-heading">Course sessions</h3>
+                  {courseMetrics.sessions.length === 0
+                    ? <p className="workspace-detail-state">No sessions have been recorded for this course.</p>
+                    : <div className="workspace-detail-list">{courseMetrics.sessions.map((session) => (
+                      <article className="workspace-detail-session" key={session.id}>
+                        <div>
+                          <strong>{session.dateLabel} · {formatZambianTime(session.startedAt)}</strong>
+                          <span>{session.totalStudents} check-ins · {session.attendedCount} attended · {session.absentCount} absent</span>
+                          <small>Average student time in range: {session.avgMinutesInRange} min · Session length: {session.durationMinutes} min</small>
+                        </div>
+                        <button type="button" className="btn-secondary" onClick={() => openSessionDetail({ ...session, class: courseMetrics.classInfo })}>View attendees</button>
+                      </article>
+                    ))}</div>}
+                </>
+              )}
+            </div>
+          )}
+
+          {dashboardDetail.type === 'session' && (
+            <div className="workspace-detail-content">
+              {(() => {
+                const session = dashboardDetail.session;
+                const courseName = session.class?.courseName || courseMetrics?.classInfo?.courseName || 'Course';
+                const records = session.records || [];
+                return <>
+                  <p className="workspace-modal-copy">{courseName} · {formatZambianDate(session.startedAt)} · Started {formatZambianTime(session.startedAt)} · {session.durationMinutes} minute session</p>
+                  <div className="workspace-detail-metrics workspace-detail-metrics-compact">
+                    <div><strong>{session.totalStudents ?? records.length}</strong><span>Check-ins</span></div>
+                    <div><strong>{session.attendedCount ?? records.filter((record) => record.status === 'ATTENDED').length}</strong><span>Attended</span></div>
+                    <div><strong>{session.absentCount ?? records.filter((record) => record.status === 'ABSENT').length}</strong><span>Absent</span></div>
+                  </div>
+                  <h3 className="workspace-detail-heading">Student attendance and time in class</h3>
+                  {records.length === 0
+                    ? <p className="workspace-detail-state">No students checked in during this session.</p>
+                    : <div className="workspace-detail-list">{records.map((record) => (
+                      <article className="workspace-detail-record" key={record.id}>
+                        <div className="workspace-detail-record-main">
+                          <strong>{record.student.fullName}</strong>
+                          <span>{record.student.studentId}</span>
+                          <small>In {formatZambianTime(record.checkInTime)} · Out {formatZambianTime(record.checkOutTime)}</small>
+                        </div>
+                        <div className="workspace-detail-record-result">
+                          <span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span>
+                          <strong>{record.totalMinutesInRange} min in range</strong>
+                        </div>
+                      </article>
+                    ))}</div>}
+                </>;
+              })()}
+            </div>
+          )}
+        </Modal>
+      )}
       {showSessionPicker && (
         <Modal title="Choose a course to start" onClose={() => setShowSessionPicker(false)}>
           <p className="workspace-modal-copy">Your current location will become the centre of the 100m attendance boundary.</p>

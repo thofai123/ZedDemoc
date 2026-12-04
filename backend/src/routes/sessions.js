@@ -4,7 +4,7 @@ const QRCode = require('qrcode');
 const archiver = require('archiver');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
-const { archiveSessionToZip } = require('../utils/helpers');
+const { archiveSessionToZip, summarizeAttendanceRecords } = require('../utils/helpers');
 const { finalizeSessionRecords } = require('../utils/finalize');
 
 const router = express.Router();
@@ -77,6 +77,91 @@ router.get('/active', authenticateLecturer, async (req, res) => {
   }
 });
 
+router.get('/history', authenticateLecturer, async (req, res) => {
+  try {
+    const now = new Date();
+    let startedAtFilter;
+    let selectedDate = null;
+
+    if (req.query.date !== undefined) {
+      selectedDate = typeof req.query.date === 'string' ? req.query.date : '';
+      const parts = selectedDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!parts) return res.status(400).json({ error: 'Choose a valid Zambia calendar date.' });
+      const year = Number(parts[1]);
+      const month = Number(parts[2]);
+      const day = Number(parts[3]);
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+        return res.status(400).json({ error: 'Choose a valid Zambia calendar date.' });
+      }
+      // Zambia uses CAT (UTC+2); use local-day boundaries independent of server timezone.
+      const dayStartMs = Date.UTC(year, month - 1, day) - 2 * 60 * 60 * 1000;
+      startedAtFilter = {
+        gte: new Date(dayStartMs),
+        lt: new Date(dayStartMs + 24 * 60 * 60 * 1000),
+      };
+    } else {
+      const requestedDays = Number.parseInt(req.query.days, 10);
+      const days = Number.isFinite(requestedDays) ? Math.min(365, Math.max(1, requestedDays)) : 30;
+      startedAtFilter = { gte: new Date(now.getTime() - (days - 1) * 24 * 60 * 60 * 1000) };
+    }
+
+    const sessions = await prisma.attendanceSession.findMany({
+      where: {
+        class: { lecturerId: req.lecturer.id },
+        startedAt: startedAtFilter,
+      },
+      include: {
+        class: { select: { id: true, className: true, courseName: true, yearOfStudy: true, calendarYear: true } },
+        archive: { select: { id: true, fileName: true, calendarYear: true } },
+        records: {
+          orderBy: { checkInTime: 'asc' },
+          include: { student: { select: { id: true, studentId: true, fullName: true } } },
+        },
+      },
+      orderBy: [{ startedAt: 'desc' }, { id: 'asc' }],
+    });
+
+    res.json({
+      selectedDate,
+      timeZone: 'Africa/Lusaka',
+      sessions: sessions.map((session) => {
+        const expiry = new Date(session.expiresAt);
+        const endedAt = session.isActive ? new Date(Math.min(now.getTime(), expiry.getTime())) : expiry;
+        const records = session.records.map((record) => ({
+          id: record.id,
+          student: record.student,
+          status: record.status,
+          checkInTime: record.checkInTime,
+          checkOutTime: record.checkOutTime,
+          totalMinutesInRange: record.totalMinutesInRange,
+          minutesOutOfRange: record.minutesOutOfRange,
+          manualLecturerEdit: record.manualLecturerEdit,
+        }));
+        return {
+          id: session.id,
+          startedAt: session.startedAt,
+          endedAt: session.isActive && expiry > now ? null : endedAt,
+          isActive: session.isActive && expiry > now,
+          durationMinutes: Math.max(0, Math.round((endedAt.getTime() - new Date(session.startedAt).getTime()) / 60000)),
+          class: session.class,
+          archive: session.archive,
+          totalStudents: records.length,
+          attendedCount: records.filter((record) => record.status === 'ATTENDED').length,
+          attendingCount: records.filter((record) => record.status === 'ATTENDING').length,
+          absentCount: records.filter((record) => record.status === 'ABSENT').length,
+          averageMinutesInRange: records.length
+            ? Math.round(records.reduce((sum, record) => sum + (record.totalMinutesInRange || 0), 0) / records.length)
+            : 0,
+          records,
+        };
+      }),
+    });
+  } catch (err) {
+    console.error('Session history error:', err.message);
+    res.status(500).json({ error: 'Failed to load session history.' });
+  }
+});
 router.post('/start', authenticateLecturer, async (req, res) => {
   try {
     const { classId, centerLat, centerLng, clientOrigin } = req.body;
@@ -239,7 +324,7 @@ router.get('/archives/list', authenticateLecturer, async (req, res) => {
     const archives = await prisma.sessionArchive.findMany({
       where: { lecturerId: req.lecturer.id },
       include: { session: { include: { class: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { fileName: 'asc' }],
     });
     res.json({ archives });
   } catch (err) {
@@ -284,7 +369,38 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
     zip.on('error', (err) => res.status(500).end(err.message));
     zip.pipe(res);
     zip.append(csvContent, { name: archive.fileName.replace(/\.zip$/i, '.csv') });
-    zip.append(JSON.stringify({ class: s.class, startedAt: s.startedAt, expiresAt: s.expiresAt, records: s.records }, null, 2), {
+    const safeRecords = s.records.map((record) => ({
+      id: record.id,
+      status: record.status,
+      checkInTime: record.checkInTime,
+      checkOutTime: record.checkOutTime,
+      totalMinutesInRange: record.totalMinutesInRange,
+      minutesOutOfRange: record.minutesOutOfRange,
+      randomChecksPassed: record.randomChecksPassed,
+      manualLecturerEdit: record.manualLecturerEdit,
+      student: {
+        id: record.student.id,
+        studentId: record.student.studentId,
+        fullName: record.student.fullName,
+      },
+    }));
+    const started = new Date(s.startedAt);
+    const ended = new Date(s.expiresAt);
+    zip.append(JSON.stringify({
+      archiveFormatVersion: 1,
+      timeZone: 'Africa/Lusaka',
+      calendarYear: archive.calendarYear,
+      class: {
+        className: s.class.className,
+        courseName: s.class.courseName,
+        yearOfStudy: s.class.yearOfStudy,
+      },
+      startedAt: s.startedAt,
+      endedAt: s.expiresAt,
+      durationMinutes: Math.max(0, Math.round((ended.getTime() - started.getTime()) / 60000)),
+      insights: summarizeAttendanceRecords(s.records),
+      records: safeRecords,
+    }, null, 2), {
       name: 'session-metadata.json',
     });
     await zip.finalize();

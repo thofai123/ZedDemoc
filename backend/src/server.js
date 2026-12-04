@@ -52,6 +52,18 @@ cron.schedule('* * * * *', async () => {
       await archiveSessionToZip(session.id);
     }
 
+    // Recover completed sessions whose archive step failed during an earlier run.
+    const unarchivedSessions = await prisma.attendanceSession.findMany({
+      where: { isActive: false, archive: { is: null } },
+      select: { id: true },
+    });
+    for (const session of unarchivedSessions) {
+      try {
+        await archiveSessionToZip(session.id);
+      } catch (err) {
+        console.error(`Archive retry failed for session ${session.id}:`, err.message);
+      }
+    }
     // 2. Enforce out-of-range absence and 60-minute completion after two successful random checks
     const activeRecords = await prisma.attendanceRecord.findMany({
       where: { status: 'ATTENDING', session: { isActive: true } },

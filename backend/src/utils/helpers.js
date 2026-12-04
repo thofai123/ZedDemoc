@@ -25,6 +25,28 @@ function getZambianCalendarYear() {
   return lusakaDate.getFullYear();
 }
 
+function csvCell(value) {
+  return '"' + String(value === null || value === undefined ? '' : value).replace(/"/g, '""') + '"';
+}
+
+function summarizeAttendanceRecords(records = []) {
+  const attended = records.filter((record) => record.status === 'ATTENDED');
+  const totalMinutesInRange = records.reduce((sum, record) => sum + (record.totalMinutesInRange || 0), 0);
+  return {
+    totalCheckIns: records.length,
+    attended: attended.length,
+    attending: records.filter((record) => record.status === 'ATTENDING').length,
+    absent: records.filter((record) => record.status === 'ABSENT').length,
+    averageMinutesInRange: records.length ? Math.round(totalMinutesInRange / records.length) : 0,
+    totalMinutesInRange,
+    briefOutOfRangeExits: records.filter((record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15).length,
+    completed50To59Minutes: attended.filter((record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60).length,
+    completed60Minutes: attended.filter((record) => record.totalMinutesInRange >= 60).length,
+    manualEdits: records.filter((record) => record.manualLecturerEdit).length,
+    randomChecksPassed: records.reduce((sum, record) => sum + (record.randomChecksPassed || 0), 0),
+  };
+}
+
 // Safely compress session attendance into a daily ZIP archive
 async function archiveSessionToZip(sessionId, { force = false } = {}) {
   const session = await prisma.attendanceSession.findUnique({
@@ -45,9 +67,21 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
   const started = new Date(session.startedAt);
   const dayName = started.toLocaleDateString('en-US', { weekday: 'Long', timeZone: 'Africa/Lusaka' }).replace(/[^a-zA-Z]/g, '') ||
                   started.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Africa/Lusaka' });
-  const dateStr = started.toISOString().split('T')[0]; // YYYY-MM-DD
+  const dateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lusaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(started);
+  const timeParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Lusaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(started);
+  const timeStr = `${timeParts.find((part) => part.type === 'hour').value}-${timeParts.find((part) => part.type === 'minute').value}`;
   const safeCourse = session.class.courseName.replace(/[^a-zA-Z0-9]/g, '_');
-  const fileName = `${dayName}_${dateStr}_${safeCourse}_ZedDemoc.zip`;
+  const fileName = `${dayName}_${dateStr}_${timeStr}_${safeCourse}_ZedDemoc.zip`;
   const archivesDir = path.join(__dirname, '../../archives');
   if (!fs.existsSync(archivesDir)) fs.mkdirSync(archivesDir, { recursive: true });
 
@@ -56,19 +90,17 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
 
   // Build CSV & JSON reports
   const csvHeader = 'Student_ID,Full_Name,Status,Check_In,Check_Out,Minutes_In_Range,Minutes_Out_Of_Range,Random_Checks_Passed,Manual_Edit\n';
-  const csvRows = session.records.map((r) =>
-    [
-      r.student.studentId,
-      `"${r.student.fullName}"`,
-      r.status,
-      r.checkInTime.toISOString(),
-      r.checkOutTime ? r.checkOutTime.toISOString() : 'N/A',
-      r.totalMinutesInRange,
-      r.minutesOutOfRange,
-      r.randomChecksPassed,
-      r.manualLecturerEdit,
-    ].join(',')
-  ).join('\n');
+  const csvRows = session.records.map((r) => [
+    r.student.studentId,
+    r.student.fullName,
+    r.status,
+    r.checkInTime.toISOString(),
+    r.checkOutTime ? r.checkOutTime.toISOString() : 'N/A',
+    r.totalMinutesInRange,
+    r.minutesOutOfRange,
+    r.randomChecksPassed,
+    r.manualLecturerEdit,
+  ].map(csvCell).join(',')).join('\n');
 
   await new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputFilePath);
@@ -80,15 +112,33 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
 
     archive.pipe(output);
     archive.append(csvHeader + csvRows, { name: `${dayName}_${dateStr}_${safeCourse}.csv` });
+    const end = new Date(session.expiresAt);
     const archiveSession = {
-      ...session,
+      archiveFormatVersion: 1,
+      timeZone: 'Africa/Lusaka',
+      calendarYear: session.class.calendarYear,
+      class: {
+        className: session.class.className,
+        courseName: session.class.courseName,
+        yearOfStudy: session.class.yearOfStudy,
+      },
+      startedAt: session.startedAt,
+      endedAt: session.expiresAt,
+      durationMinutes: Math.max(0, Math.round((end.getTime() - started.getTime()) / 60000)),
+      insights: summarizeAttendanceRecords(session.records),
       records: session.records.map(({ student, ...record }) => ({
-        ...record,
+        id: record.id,
+        status: record.status,
+        checkInTime: record.checkInTime,
+        checkOutTime: record.checkOutTime,
+        totalMinutesInRange: record.totalMinutesInRange,
+        minutesOutOfRange: record.minutesOutOfRange,
+        randomChecksPassed: record.randomChecksPassed,
+        manualLecturerEdit: record.manualLecturerEdit,
         student: {
           id: student.id,
           studentId: student.studentId,
           fullName: student.fullName,
-          createdAt: student.createdAt,
         },
       })),
     };
@@ -123,4 +173,5 @@ module.exports = {
   calculateDistanceMeters,
   getZambianCalendarYear,
   archiveSessionToZip,
+  summarizeAttendanceRecords,
 };
