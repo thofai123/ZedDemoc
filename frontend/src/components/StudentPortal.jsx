@@ -4,6 +4,15 @@ import { apiRequest, formatCountdown } from '../api';
 
 const REQUIRED_ATTENDANCE_SECONDS = 50 * 60;
 
+function getAttendanceCountdownSeconds(record, nowMs = Date.now()) {
+  const checkInMs = record?.checkInTime ? new Date(record.checkInTime).getTime() : NaN;
+  if (Number.isFinite(checkInMs)) {
+    return Math.max(0, Math.ceil((checkInMs + REQUIRED_ATTENDANCE_SECONDS * 1000 - nowMs) / 1000));
+  }
+  const verifiedSeconds = Math.max(0, Number(record?.totalMinutesInRange) || 0) * 60;
+  return Math.max(0, REQUIRED_ATTENDANCE_SECONDS - verifiedSeconds);
+}
+
 export default function StudentPortal({ sessionToken }) {
   const queueStorageKey = `zeddemoc_ping_queue_${sessionToken}`;
   const activeStorageKey = `zeddemoc_student_active_${sessionToken}`;
@@ -25,6 +34,7 @@ export default function StudentPortal({ sessionToken }) {
     return saved ? JSON.parse(saved) : null;
   });
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState(0);
+  const [attendanceCountdownSeconds, setAttendanceCountdownSeconds] = useState(() => getAttendanceCountdownSeconds(checkedInRecord));
   const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, randomChecksPassed: checkedInRecord?.randomChecksPassed || 0, withinRange: true });
   const [queuedCount, setQueuedCount] = useState(() => {
     const q = localStorage.getItem(queueStorageKey);
@@ -176,8 +186,9 @@ export default function StudentPortal({ sessionToken }) {
   useEffect(() => {
     if (!checkedInRecord || checkedOutMessage || gateError) return;
 
-    const timerTick = setInterval(() => {
+    function updateCountdowns() {
       const nowMs = Date.now();
+      setAttendanceCountdownSeconds(getAttendanceCountdownSeconds(checkedInRecord, nowMs));
       if (checkedInRecord.expiresAt) {
         const rem = Math.max(0, Math.floor((new Date(checkedInRecord.expiresAt).getTime() - nowMs) / 1000));
         setSessionRemainingSeconds(rem);
@@ -186,7 +197,12 @@ export default function StudentPortal({ sessionToken }) {
           setCheckedOutMessage('The 120-minute class window has ended. You have been automatically logged out.');
         }
       }
-    }, 1000);
+    }
+
+    updateCountdowns();
+    const timerTick = setInterval(updateCountdowns, 1000);
+    document.addEventListener('visibilitychange', updateCountdowns);
+    window.addEventListener('focus', updateCountdowns);
 
     let watchId = null;
     if (navigator.geolocation) {
@@ -213,6 +229,8 @@ export default function StudentPortal({ sessionToken }) {
 
     return () => {
       clearInterval(timerTick);
+      document.removeEventListener('visibilitychange', updateCountdowns);
+      window.removeEventListener('focus', updateCountdowns);
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
       clearInterval(heartbeat13Min);
     };
@@ -229,6 +247,7 @@ export default function StudentPortal({ sessionToken }) {
       });
       localStorage.setItem(activeStorageKey, JSON.stringify(res));
       setCheckedInRecord(res);
+      setAttendanceCountdownSeconds(getAttendanceCountdownSeconds(res));
       setLiveMetrics((prev) => ({ ...prev, totalMinutesInRange: res.totalMinutesInRange || 0, randomChecksPassed: res.randomChecksPassed || 0 }));
       setSessionRemainingSeconds(res.remainingSeconds);
     } catch (err) {
@@ -293,9 +312,9 @@ export default function StudentPortal({ sessionToken }) {
 
   if (checkedInRecord) {
     const verifiedMinutes = liveMetrics.totalMinutesInRange || 0;
-    const lockRemainingSeconds = Math.max(0, REQUIRED_ATTENDANCE_SECONDS - verifiedMinutes * 60);
     const randomChecksPassed = liveMetrics.randomChecksPassed || 0;
     const waitingForChecks = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed < 2;
+    const waitingForVerification = attendanceCountdownSeconds === 0 && verifiedMinutes < REQUIRED_ATTENDANCE_SECONDS / 60;
     const isUnlocked = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed >= 2;
 
     return (
@@ -317,11 +336,12 @@ export default function StudentPortal({ sessionToken }) {
           <div style={{ background: '#e0f2fe', padding: '12px', borderRadius: '12px' }}>
             <div style={{ fontSize: '0.78rem', color: '#0369a1', fontWeight: 700 }}>
               <Lock size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
-              {isUnlocked ? 'Attendance Requirements Met' : waitingForChecks ? 'Scheduled GPS Checks' : 'Logout Unlocks In'}
+              {isUnlocked ? 'Attendance Requirements Met' : waitingForChecks ? 'Scheduled GPS Checks' : waitingForVerification ? 'Verified In-Range Time' : '50-Minute Attendance Timer'}
             </div>
             <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0c4a6e', marginTop: '4px' }}>
-              {isUnlocked ? 'READY' : waitingForChecks ? `${randomChecksPassed}/2 PASSED` : formatCountdown(lockRemainingSeconds)}
+              {isUnlocked ? 'READY' : waitingForChecks ? `${randomChecksPassed}/2 PASSED` : waitingForVerification ? `${Math.min(50, verifiedMinutes)}/50 MIN` : formatCountdown(attendanceCountdownSeconds)}
             </div>
+            {!isUnlocked && !waitingForChecks && !waitingForVerification && <div style={{ fontSize: '0.68rem', color: '#42728a', marginTop: '3px' }}>Continues from check-in time while offline.</div>}
           </div>
 
           <div style={{ background: '#f0f9ff', padding: '12px', borderRadius: '12px', border: '1px solid #bae6fd' }}>
@@ -360,7 +380,9 @@ export default function StudentPortal({ sessionToken }) {
             ? 'Confirm Attendance & Log Out'
             : waitingForChecks
               ? `Waiting for scheduled location checks (${randomChecksPassed}/2)`
-              : `Locked Until 50 Mins Lapse (${Math.ceil(lockRemainingSeconds / 60)} mins left)`}
+              : waitingForVerification
+                ? `Waiting for GPS verification (${Math.floor(verifiedMinutes)}/50 verified mins)`
+                : `Locked Until 50 Mins Lapse (${formatCountdown(attendanceCountdownSeconds)})`}
         </button>
       </div>
     );
