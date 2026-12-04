@@ -580,3 +580,201 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .landing-send-code { min-height: 43px; }
   .zedclass-footer { flex-direction: column; align-items: flex-start; }
 }
+
+/* Clear hover, press, and keyboard feedback across the ZEDCLASS interface */
+:where(button, a, summary, [role='button']) {
+  -webkit-tap-highlight-color: transparent;
+  transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease, transform 180ms cubic-bezier(.2,.8,.2,1);
+}
+:where(button, a, summary, [role='button']):focus-visible {
+  outline: 3px solid rgba(45, 99, 232, .38);
+  outline-offset: 3px;
+}
+:where(input, select, textarea):focus-visible {
+  outline: 3px solid rgba(45, 99, 232, .26);
+  outline-offset: 2px;
+}
+.input-field:focus-visible,
+.landing-field input:focus-visible,
+.landing-email-row > input:focus-visible,
+.workspace-ai-controls input:focus-visible,
+.workspace-ai-controls select:focus-visible {
+  outline: 3px solid rgba(45, 99, 232, .28);
+  outline-offset: 2px;
+}
+.workspace-search:focus-within {
+  border-color: #79a0f6;
+  box-shadow: 0 0 0 3px rgba(45, 99, 232, .11);
+}
+button:active:not(:disabled),
+a:active,
+summary:active {
+  transform: translateY(1px) scale(.985);
+  transition-duration: 80ms;
+}
+button:disabled {
+  transform: none;
+  box-shadow: none;
+  transition: opacity 160ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:not(:disabled):hover,
+  .btn-secondary:not(:disabled):hover,
+  .btn-whatsapp:not(:disabled):hover,
+  .workspace-primary-button:not(:disabled):hover,
+  .workspace-danger-button:not(:disabled):hover,
+  .workspace-logout:not(:disabled):hover,
+  .landing-submit:not(:disabled):hover,
+  .landing-send-code:not(:disabled):hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(34, 82, 175, .16);
+  }
+  .workspace-icon-button:not(:disabled):hover,
+  .workspace-filter-button:not(:disabled):hover,
+  .workspace-overview-heading button:not(:disabled):hover {
+    color: #245ee6;
+    border-color: #bed0f1;
+    background-color: #f3f7ff;
+    transform: translateY(-1px);
+  }
+  .workspace-topbar-brand:hover,
+  .workspace-text-button:hover,
+  .workspace-sidebar-note button:hover,
+  .workspace-insights button:hover,
+  .workspace-course-footer button:hover,
+  .landing-forgot-link:hover,
+  .landing-switch button:hover,
+  .landing-switch-link:hover,
+  .landing-password-wrap button:hover {
+    color: #174ac7;
+  }
+  .workspace-nav-item:not(.is-active):hover {
+    color: #285fe4;
+    background: #f4f7fc;
+    transform: translateX(3px);
+  }
+  .workspace-picker-list button:not(:disabled):hover {
+    border-color: #9ebcff;
+    background: #f7f9ff;
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(35, 72, 132, .09);
+  }
+  .workspace-course:hover,
+  .workspace-stat:hover {
+    border-color: #d3def0;
+    box-shadow: 0 12px 28px rgba(27, 55, 96, .08);
+    transform: translateY(-3px);
+  }
+  .workspace-archive-item:hover {
+    background: #f8faff;
+  }
+  .workspace-add-course-tile:hover {
+    border-color: #92b2f4;
+    background: rgba(255, 255, 255, .78);
+  }
+  .workspace-add-course-tile:hover > span,
+  .workspace-picker-list button:hover > span {
+    transform: scale(1.06);
+  }
+  .workspace-ai-presets button:not(:disabled):hover {
+    border-color: #bcb2f4;
+    background: #fff;
+    transform: translateY(-1px);
+  }
+  .workspace-sample-banner button:hover,
+  .workspace-panel-heading button:hover {
+    color: #174ac7;
+  }
+  .landing-bar-column:hover .landing-bar-track span,
+  .workspace-chart-day:hover span {
+    filter: saturate(1.15);
+    transform: scaleY(1.06);
+    transform-origin: bottom;
+  }
+}
+.workspace-course,
+.workspace-stat,
+.workspace-archive-item,
+.workspace-add-course-tile,
+.workspace-picker-list button,
+.workspace-ai-presets button,
+.landing-bar-track span,
+.workspace-chart-day span {
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease, transform 200ms cubic-bezier(.2,.8,.2,1), filter 180ms ease;
+}
+.workspace-course-footer button svg,
+.workspace-insights button svg,
+.workspace-sidebar-note button svg,
+.workspace-sample-banner button svg,
+.landing-submit svg {
+  transition: transform 180ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .workspace-course-footer button:hover svg,
+  .workspace-insights button:hover svg,
+  .workspace-sidebar-note button:hover svg,
+  .workspace-sample-banner button:hover svg,
+  .landing-submit:hover svg {
+    transform: translateX(3px);
+  }
+}
+@keyframes zed-live-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 169, 138, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(0, 169, 138, .14); }
+}
+.workspace-live-badge i,
+.workspace-panel-heading > i.is-live {
+  animation: zed-live-pulse 2s ease-out infinite;
+}
+@keyframes zed-feedback-enter {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.workspace-alert,
+.workspace-ai-answer,
+.workspace-modal {
+  animation: zed-feedback-enter 220ms cubic-bezier(.2,.8,.2,1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .workspace-login:hover,
+  .auth-back-link:hover {
+    color: #174ac7;
+  }
+  .workspace-help:hover {
+    background: #26364d;
+    box-shadow: 0 8px 20px rgba(15, 30, 53, .28);
+    transform: translateY(-3px) scale(1.04);
+  }
+  .landing-brand:hover .landing-brand-mark {
+    box-shadow: 0 7px 16px rgba(40, 101, 237, .24);
+    transform: translateY(-2px) rotate(-3deg);
+  }
+  .workspace-course:hover .workspace-course-icon,
+  .workspace-stat:hover .workspace-stat-icon {
+    transform: translateY(-1px) scale(1.05);
+  }
+  .workspace-alert button:hover,
+  .workspace-ai-answer > div button:hover {
+    color: #174ac7;
+    transform: scale(1.08);
+  }
+}
+.landing-brand-mark,
+.workspace-course-icon,
+.workspace-stat-icon,
+.workspace-alert button,
+.workspace-ai-answer > div button {
+  transition: color 160ms ease, background-color 160ms ease, box-shadow 180ms ease, transform 180ms cubic-bezier(.2,.8,.2,1);
+}
