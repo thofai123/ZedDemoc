@@ -1,5 +1,8 @@
 const path = require('path');
+const http = require('http');
 const express = require('express');
+const jwt = require('jsonwebtoken');
+const { Server } = require('socket.io');
 const cors = require('cors');
 const cron = require('node-cron');
 require('dotenv').config();
@@ -17,6 +20,37 @@ const aiRoutes = require('./routes/ai');
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+const httpServer = http.createServer(app);
+const io = new Server(httpServer, {
+  cors: { origin: true, methods: ['GET', 'POST'] },
+});
+
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token;
+    if (typeof token !== 'string' || !token) return next(new Error('Unauthorized'));
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (typeof decoded.id !== 'string') return next(new Error('Unauthorized'));
+
+    const lecturer = await prisma.lecturer.findUnique({
+      where: { id: decoded.id },
+      select: { id: true },
+    });
+    if (!lecturer) return next(new Error('Unauthorized'));
+
+    socket.data.lecturerId = lecturer.id;
+    next();
+  } catch {
+    next(new Error('Unauthorized'));
+  }
+});
+
+io.on('connection', (socket) => {
+  socket.join('lecturer:' + socket.data.lecturerId);
+});
+app.set('io', io);
 
 app.get('/api/health', (req, res) => {
   res.json({
@@ -94,6 +128,6 @@ app.get(/^(?!\/api).*/, (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`ZEDCLASS server listening on port ${PORT}`);
+httpServer.listen(PORT, '0.0.0.0', () => {
+  console.log('ZEDCLASS server listening on port ' + PORT);
 });

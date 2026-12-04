@@ -242,6 +242,7 @@ router.post('/checkin', async (req, res) => {
       });
     }
 
+    const isNewCheckIn = !existingRecord;
     const now = new Date();
     const record = await prisma.attendanceRecord.upsert({
       where: { sessionId_studentId: { sessionId: session.id, studentId: student.id } },
@@ -276,6 +277,17 @@ router.post('/checkin', async (req, res) => {
         recordedAt: now,
       },
     });
+
+    if (isNewCheckIn) {
+      req.app.get('io')?.to('lecturer:' + session.class.lecturerId).emit('attendance:checked-in', {
+        sessionId: session.id,
+        courseName: session.class.courseName,
+        className: session.class.className,
+        studentId: student.studentId,
+        studentName: student.fullName,
+        checkInTime: record.checkInTime,
+      });
+    }
 
     res.json({
       message: 'Thanks for attending! Please note that you will be automatically logged out when the class ends.',

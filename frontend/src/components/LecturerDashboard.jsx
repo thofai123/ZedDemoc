@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
 import {
   Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
   CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
@@ -76,8 +77,11 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     } catch { return null; }
   });
   const [liveRecords, setLiveRecords] = useState([]);
+  const [liveAlertsConnected, setLiveAlertsConnected] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [rangeDays, setRangeDays] = useState(7);
+  const rangeDaysRef = useRef(rangeDays);
+  rangeDaysRef.current = rangeDays;
   const [query, setQuery] = useState('');
   const [sortByYear, setSortByYear] = useState(false);
   const [activeSection, setActiveSection] = useState('overview');
@@ -161,6 +165,40 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
   useEffect(() => {
     refreshDashboard(7);
+  }, [token]);
+
+  useEffect(() => {
+    const socketOrigin = new URL(API_BASE, window.location.origin).origin;
+    const socket = io(socketOrigin, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+    });
+
+    function handleCheckIn(event) {
+      if (!event?.studentName || !event?.sessionId) return;
+      const studentLabel = event.studentId
+        ? event.studentName + ' (' + event.studentId + ')'
+        : event.studentName;
+      setStatusMsg('New check-in: ' + studentLabel + ' · ' + event.courseName + '.');
+      refreshDashboard(rangeDaysRef.current);
+    }
+
+    function handleConnect() {
+      setLiveAlertsConnected(true);
+      refreshDashboard(rangeDaysRef.current);
+    }
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', () => setLiveAlertsConnected(false));
+    socket.on('connect_error', () => setLiveAlertsConnected(false));
+    socket.on('attendance:checked-in', handleCheckIn);
+
+    return () => {
+      socket.off('connect', handleConnect);
+      socket.off('attendance:checked-in', handleCheckIn);
+      socket.disconnect();
+    };
   }, [token]);
 
   useEffect(() => {
@@ -711,7 +749,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             </section>
 
             <section className="workspace-live-panel" id="live-classroom">
-              <div className="workspace-panel-heading"><h2>Live classroom</h2><i className={activeSession ? 'is-live' : ''} /></div>
+              <div className="workspace-panel-heading">
+                <h2>Live classroom</h2>
+                <span className={'workspace-realtime-status ' + (liveAlertsConnected ? 'is-connected' : '')} aria-live="polite">
+                  <i />{liveAlertsConnected ? 'Live alerts connected' : 'Live alerts reconnecting'}
+                </span>
+              </div>
               {activeSession ? (
                 <div className="workspace-session-active">
                   <div className="workspace-session-top">

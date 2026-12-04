@@ -846,3 +846,10 @@ button:disabled {
   }
   .workspace-date.workspace-date-button svg { width: 20px; height: 20px; }
 }
+.workspace-realtime-status { display: inline-flex; align-items: center; gap: 8px; color: #7889a1; font-size: 13px; font-weight: 600; }
+.workspace-realtime-status i { width: 8px; height: 8px; border-radius: 50%; background: #d4a23c; }
+.workspace-realtime-status.is-connected { color: #13816e; }
+.workspace-realtime-status.is-connected i { background: #13a47f; box-shadow: 0 0 0 3px rgba(19, 164, 127, .12); }
+@media (max-width: 600px) {
+  .workspace-realtime-status { gap: 6px; font-size: 11px; }
+}
