@@ -3,12 +3,52 @@ const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 
 const router = express.Router();
+const requestWindows = new Map();
+const MAX_AI_REQUESTS_PER_HOUR = 20;
 
-// POST /api/ai/query
+function allowAiRequest(lecturerId) {
+  const now = Date.now();
+  const active = (requestWindows.get(lecturerId) || []).filter((timestamp) => now - timestamp < 60 * 60 * 1000);
+  if (active.length >= MAX_AI_REQUESTS_PER_HOUR) return false;
+  active.push(now);
+  requestWindows.set(lecturerId, active);
+  return true;
+}
+
+function summarizeMetrics(metrics) {
+  return 'Attendance summary: ' + metrics.totalSessions + ' sessions, ' +
+    metrics.totalRegisteredCheckIns + ' check-ins, ' + metrics.totalAttended + ' attended, ' +
+    metrics.totalAbsent + ' absent. Average attendance: ' + metrics.averageAttendancePerDay +
+    ' students per session. Students recorded ' + metrics.totalMinutesAttended +
+    ' total in-range minutes, averaging ' + metrics.averageMinutesAttended +
+    ' minutes per check-in. ' + metrics.totalLeftPermanentlyAfterLogin +
+    ' left the geofence for more than 15 minutes, ' + metrics.totalLeftBrieflyNotMoreThan15 +
+    ' had a brief exit, ' + metrics.totalCompleted60Minutes +
+    ' completed 60 minutes, and ' + metrics.totalLoggedOutAt50Minutes +
+    ' completed between 50 and 59 minutes.';
+}
+
+// POST /api/ai/query. The model receives aggregate metrics only, never student identifiers or GPS data.
 router.post('/query', authenticateLecturer, async (req, res) => {
   try {
-    const { prompt, classId } = req.body;
-    const whereClause = {
+    const prompt = typeof req.body.prompt === 'string' ? req.body.prompt.trim() : '';
+    const classId = typeof req.body.classId === 'string' ? req.body.classId.trim() : '';
+    if (!prompt || prompt.length > 1000) {
+      return res.status(400).json({ error: 'Enter a question of 1–1000 characters.' });
+    }
+    if (!allowAiRequest(req.lecturer.id)) {
+      return res.status(429).json({ error: 'You have reached the AI question limit. Please try again later.' });
+    }
+
+    if (classId) {
+      const ownedClass = await prisma.class.findFirst({
+        where: { id: classId, lecturerId: req.lecturer.id },
+        select: { id: true },
+      });
+      if (!ownedClass) return res.status(404).json({ error: 'Course not found in your account.' });
+    }
+
+    const scope = {
       session: {
         class: {
           lecturerId: req.lecturer.id,
@@ -17,75 +57,106 @@ router.post('/query', authenticateLecturer, async (req, res) => {
       },
     };
 
-    const records = await prisma.attendanceRecord.findMany({
-      where: whereClause,
-      include: {
-        student: true,
-        session: { include: { class: true } },
-      },
-    });
-
-    const totalSessions = await prisma.attendanceSession.count({
-      where: {
-        class: {
-          lecturerId: req.lecturer.id,
-          ...(classId ? { id: classId } : {}),
+    const [records, totalSessions] = await Promise.all([
+      prisma.attendanceRecord.findMany({
+        where: scope,
+        select: { status: true, totalMinutesInRange: true, minutesOutOfRange: true },
+      }),
+      prisma.attendanceSession.count({
+        where: {
+          class: {
+            lecturerId: req.lecturer.id,
+            ...(classId ? { id: classId } : {}),
+          },
         },
-      },
-    });
+      }),
+    ]);
 
-    const totalRecords = records.length;
-    const attendedRecords = records.filter((r) => r.status === 'ATTENDED');
-    const absentRecords = records.filter((r) => r.status === 'ABSENT');
+    const attendedRecords = records.filter((record) => record.status === 'ATTENDED');
+    const absentRecords = records.filter((record) => record.status === 'ABSENT');
     const leftPermanentlyAfterLogin = records.filter(
-      (r) => r.status === 'ABSENT' && r.minutesOutOfRange > 15
+      (record) => record.status === 'ABSENT' && record.minutesOutOfRange > 15
     );
     const leftBrieflyUnder15Min = records.filter(
-      (r) => r.minutesOutOfRange > 0 && r.minutesOutOfRange <= 15
+      (record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15
     );
-    const completedFull60Min = attendedRecords.filter((r) => r.totalMinutesInRange >= 60);
+    const completedFull60Min = attendedRecords.filter((record) => record.totalMinutesInRange >= 60);
     const loggedOutAt50Min = attendedRecords.filter(
-      (r) => r.totalMinutesInRange >= 50 && r.totalMinutesInRange < 60
+      (record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60
     );
-
-    const totalMinutesAttended = records.reduce((sum, r) => sum + r.totalMinutesInRange, 0);
-    const averageMinutesAttended = totalRecords ? (totalMinutesAttended / totalRecords).toFixed(1) : 0;
-    const averageAttendancePerDay = totalSessions ? (attendedRecords.length / totalSessions).toFixed(1) : 0;
-
+    const totalMinutesAttended = records.reduce((sum, record) => sum + record.totalMinutesInRange, 0);
     const metrics = {
       totalSessions,
-      totalRegisteredCheckIns: totalRecords,
+      totalRegisteredCheckIns: records.length,
       totalAttended: attendedRecords.length,
       totalAbsent: absentRecords.length,
-      averageAttendancePerDay: Number(averageAttendancePerDay),
-      averageMinutesAttended: Number(averageMinutesAttended),
+      averageAttendancePerDay: totalSessions ? Number((attendedRecords.length / totalSessions).toFixed(1)) : 0,
+      averageMinutesAttended: records.length ? Number((totalMinutesAttended / records.length).toFixed(1)) : 0,
       totalMinutesAttended,
       totalLeftPermanentlyAfterLogin: leftPermanentlyAfterLogin.length,
-      totalLeftBrieflyNotMoreThan15Min: leftBrieflyUnder15Min.length,
+      totalLeftBrieflyNotMoreThan15: leftBrieflyUnder15Min.length,
       totalCompleted60Minutes: completedFull60Min.length,
       totalLoggedOutAt50Minutes: loggedOutAt50Min.length,
     };
 
-    // Build tailored natural-language response matching the lecturer's prompt
-    const q = (prompt || '').toLowerCase();
-    let answer = `Here are your ZedDemoc attendance analytics across ${totalSessions} session(s):\n` +
-      `• Average Attendance / Session: ${metrics.averageAttendancePerDay} students\n` +
-      `• Average Minutes Attended: ${metrics.averageMinutesAttended} mins (Total: ${metrics.totalMinutesAttended} mins)\n` +
-      `• Total Attended: ${metrics.totalAttended} | Total Absent: ${metrics.totalAbsent} (out of ${metrics.totalRegisteredCheckIns})\n` +
-      `• Left > 15 mins (Cancelled/Absent): ${metrics.totalLeftPermanentlyAfterLogin} | Stepped out ≤ 15 mins: ${metrics.totalLeftBrieflyNotMoreThan15Min}\n` +
-      `• Completed Full 60 mins: ${metrics.totalCompleted60Minutes} | Logged out at 50–59 mins: ${metrics.totalLoggedOutAt50Minutes}`;
-
-    if (q.includes('50') || q.includes('60')) {
-      answer = `Completion Breakdown: ${metrics.totalCompleted60Minutes} student(s) completed the full 60 minutes (auto-logged out), while ${metrics.totalLoggedOutAt50Minutes} student(s) logged out between 50 and 59 minutes.`;
-    } else if (q.includes('15') || q.includes('left') || q.includes('briefly')) {
-      answer = `Proximity Breakdown: ${metrics.totalLeftPermanentlyAfterLogin} student(s) left the 100m range for more than 15 minutes and were marked Absent, while ${metrics.totalLeftBrieflyNotMoreThan15Min} student(s) stepped out briefly for 15 minutes or less.`;
-    } else if (q.includes('average') || q.includes('minute')) {
-      answer = `Time & Attendance Averages: Average attendance is ${metrics.averageAttendancePerDay} students per session, with an average of ${metrics.averageMinutesAttended} minutes attended (${metrics.totalMinutesAttended} cumulative minutes).`;
+    let answer = summarizeMetrics(metrics);
+    let aiAvailable = false;
+    if (process.env.OPENAI_API_KEY) {
+      const response = await fetch('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + process.env.OPENAI_API_KEY,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({
+          model: process.env.OPENAI_MODEL || 'gpt-6-luna',
+          store: false,
+          max_output_tokens: 400,
+          input: [
+            {
+              role: 'system',
+              content: [{
+                type: 'input_text',
+                text: 'You are ZEDCLASS, a careful attendance insights assistant for a lecturer in Zambia. Answer only from the supplied aggregate attendance metrics. Never guess missing values, identify students, or claim GPS precision. If the metrics cannot answer the question, say so and offer a related aggregate statistic.',
+              }],
+            },
+            {
+              role: 'user',
+              content: [{
+                type: 'input_text',
+                text: 'Question: ' + prompt + '\n\nAggregate attendance metrics (JSON): ' + JSON.stringify(metrics),
+              }],
+            },
+          ],
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        console.error('OpenAI attendance query failed with HTTP', response.status);
+        return res.status(503).json({ error: 'The AI service is unavailable right now. Your attendance totals are still available below.', metrics });
+      }
+      const outputText = body.output_text || (body.output || [])
+        .flatMap((item) => item.content || [])
+        .filter((item) => item.type === 'output_text')
+        .map((item) => item.text)
+        .join('\n');
+      if (outputText) {
+        answer = outputText;
+        aiAvailable = true;
+      }
     }
 
-    res.json({ prompt, answer, metrics });
-  } catch (err) {
-    res.status(500).json({ error: 'ZedDemoc AI failed to compute metrics.', details: err.message });
+    return res.json({
+      prompt,
+      answer,
+      metrics,
+      aiAvailable,
+      notice: aiAvailable ? null : 'Showing calculated attendance statistics. Add OPENAI_API_KEY in Railway to enable conversational answers.',
+    });
+  } catch (error) {
+    console.error('ZEDCLASS AI query failed:', error.message);
+    return res.status(500).json({ error: 'Unable to calculate attendance insights right now.' });
   }
 });
 

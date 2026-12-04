@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const nodemailer = require('nodemailer');
+const { hashOtp, sendOtpEmail: dispatchOtpEmail } = require('../utils/otpEmail');
 const prisma = require('../config/db');
 const { getZambianCalendarYear } = require('../utils/helpers');
 
@@ -13,55 +13,6 @@ const isAllowedLecturerEmail = (email) =>
 function isStrongPassword(password) {
   const value = String(password || '');
   return value.length >= 8 && /\d/.test(value) && /[^A-Za-z0-9\s]/.test(value);
-}
-
-function hashOtp(code) {
-  return crypto.createHmac('sha256', process.env.JWT_SECRET || 'local-only-otp-pepper').update(String(code || '').trim()).digest('hex');
-}
-
-function getMailer() {
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  if (!host || !user || !pass) return null;
-
-  const port = Number(process.env.SMTP_PORT || 465);
-  const secureValue = process.env.SMTP_SECURE;
-  const secure = secureValue
-    ? String(secureValue).toLowerCase() === 'true'
-    : port === 465;
-
-  return nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: { user, pass },
-  });
-}
-
-async function dispatchOtpEmail(email, code, purpose) {
-  const mailer = getMailer();
-  if (!mailer) {
-    const error = new Error('SMTP is not configured.');
-    error.code = 'SMTP_NOT_CONFIGURED';
-    throw error;
-  }
-
-  const isReset = purpose === 'RESET_PASSWORD';
-  const subject = isReset
-    ? 'ZEDCLASS password reset code'
-    : 'ZEDCLASS lecturer verification code';
-  const text =
-    'Your ZEDCLASS 6-digit verification code is: ' + code + '\n\n' +
-    'This code expires in 15 minutes and can only be used once. ' +
-    'If you did not request it, you can ignore this email.';
-
-  await mailer.sendMail({
-    from: process.env.SMTP_FROM || '"ZEDCLASS" <' + process.env.SMTP_USER + '>',
-    to: email,
-    subject,
-    text,
-  });
 }
 
 // POST /api/auth/send-otp

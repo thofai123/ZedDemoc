@@ -2,6 +2,8 @@ const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const prisma = require('../config/db');
+const { hashOtp, isValidEmailAddress, sendOtpEmail } = require('../utils/otpEmail');
+const { notifyLecturerCheckIn } = require('../utils/pushNotifications');
 
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
@@ -22,6 +24,240 @@ function isValidCoordinatePair(lat, lng) {
 }
 
 const router = express.Router();
+
+function cleanEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+async function findStudentOtp(email, purpose, code) {
+  const valid = await prisma.emailOtp.findFirst({
+    where: {
+      email,
+      codeHash: hashOtp(code),
+      purpose,
+      used: false,
+      attempts: { lt: 5 },
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (valid) return valid;
+
+  const latest = await prisma.emailOtp.findFirst({
+    where: { email, purpose, used: false, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (latest && latest.attempts < 5) {
+    await prisma.emailOtp.update({
+      where: { id: latest.id },
+      data: { attempts: { increment: 1 } },
+    });
+  }
+  return null;
+}
+
+async function issueStudentOtp(email, purpose) {
+  const recentRequests = await prisma.emailOtp.count({
+    where: {
+      email,
+      purpose,
+      createdAt: { gt: new Date(Date.now() - 15 * 60 * 1000) },
+    },
+  });
+  if (recentRequests >= 3) {
+    const error = new Error('Too many code requests. Wait 15 minutes and try again.');
+    error.code = 'OTP_RATE_LIMIT';
+    throw error;
+  }
+
+  await prisma.emailOtp.updateMany({
+    where: { email, purpose, used: false },
+    data: { used: true },
+  });
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const otp = await prisma.emailOtp.create({
+    data: {
+      email,
+      codeHash: hashOtp(code),
+      purpose,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+    },
+  });
+
+  try {
+    await sendOtpEmail(email, code, purpose);
+  } catch (error) {
+    await prisma.emailOtp.update({ where: { id: otp.id }, data: { used: true } });
+    throw error;
+  }
+}
+
+function genericRecoveryMessage() {
+  return 'If your student record has a verified recovery email, a code has been sent.';
+}
+
+async function validateStudentSessionLocation(body, res) {
+  const { sessionToken, lat, lng } = body;
+  if (!sessionToken || !isValidCoordinatePair(lat, lng)) {
+    res.status(400).json({ error: 'The active session and your current location are required.' });
+    return null;
+  }
+
+  const session = await prisma.attendanceSession.findUnique({ where: { sessionToken } });
+  if (!session || !session.isActive || new Date() > new Date(session.expiresAt)) {
+    res.status(410).json({ error: 'This class session has expired or is inactive.' });
+    return null;
+  }
+
+  const distance = getDistanceMeters(session.centerLat, session.centerLng, Number(lat), Number(lng));
+  if (distance > session.radiusMeters) {
+    res.status(403).json({ error: 'PIN recovery and registration are available only within the 100m classroom range.' });
+    return null;
+  }
+  return session;
+}
+
+router.post('/send-otp', async (req, res) => {
+  try {
+    const session = await validateStudentSessionLocation(req.body, res);
+    if (!session) return;
+    const purpose = req.body.purpose;
+    const email = cleanEmail(req.body.email);
+    const studentId = typeof req.body.studentId === 'string' ? req.body.studentId.trim() : '';
+
+    if (!isValidEmailAddress(email) || !studentId) {
+      return res.status(400).json({ error: 'A valid email address and Student ID are required.' });
+    }
+    if (!['STUDENT_REGISTER', 'STUDENT_RECOVERY_EMAIL'].includes(purpose)) {
+      return res.status(400).json({ error: 'Unsupported student verification request.' });
+    }
+
+    const student = await prisma.student.findUnique({ where: { studentId } });
+    if (purpose === 'STUDENT_REGISTER') {
+      if (student && student.pinHash !== 'OFFLINE_CREATED') {
+        return res.status(409).json({ error: 'This Student ID is already registered. Choose Returning Student.' });
+      }
+    } else {
+      if (!student || student.pinHash === 'OFFLINE_CREATED' || !req.body.pin ||
+          !(await bcrypt.compare(String(req.body.pin), student.pinHash))) {
+        return res.status(401).json({ error: 'Enter the current Student ID and PIN to change a recovery email.' });
+      }
+    }
+
+    const emailOwner = await prisma.student.findUnique({ where: { email } });
+    if (emailOwner && emailOwner.studentId !== studentId) {
+      return res.status(409).json({ error: 'That email is already linked to another student account.' });
+    }
+
+    await issueStudentOtp(email, purpose);
+    return res.json({ message: 'A 6-digit code has been sent. Check your inbox and spam folder.' });
+  } catch (error) {
+    console.error('Student email code delivery failed:', error.message);
+    if (error.code === 'OTP_RATE_LIMIT') {
+      return res.status(429).json({ error: error.message });
+    }
+    return res.status(503).json({ error: 'Email delivery is not configured or is temporarily unavailable.' });
+  }
+});
+
+router.post('/recovery/send-code', async (req, res) => {
+  const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
+  if (!identifier) return res.status(400).json({ error: 'Enter your Student ID or recovery email.' });
+
+  try {
+    const session = await validateStudentSessionLocation(req.body, res);
+    if (!session) return;
+    const student = identifier.includes('@')
+      ? await prisma.student.findUnique({ where: { email: cleanEmail(identifier) } })
+      : await prisma.student.findUnique({ where: { studentId: identifier } });
+
+    if (!student || !student.email || !student.emailVerifiedAt) {
+      return res.json({ message: genericRecoveryMessage() });
+    }
+
+    await issueStudentOtp(student.email, 'STUDENT_PIN_RESET');
+    return res.json({ message: genericRecoveryMessage() });
+  } catch (error) {
+    console.error('Student PIN recovery code delivery failed:', error.message);
+    if (error.code === 'OTP_RATE_LIMIT') {
+      return res.status(429).json({ error: error.message });
+    }
+    return res.status(503).json({ error: 'Email delivery is temporarily unavailable. Try again later.' });
+  }
+});
+
+router.post('/recovery/reset-pin', async (req, res) => {
+  try {
+    const session = await validateStudentSessionLocation(req.body, res);
+    if (!session) return;
+    const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
+    const otpCode = String(req.body.otpCode || '').trim();
+    const newPin = String(req.body.newPin || '');
+    if (!identifier || !/^\d{6}$/.test(otpCode) || !/^[a-zA-Z0-9]{1,6}$/.test(newPin)) {
+      return res.status(400).json({ error: 'Enter your Student ID or email, the 6-digit code, and a 1–6 character PIN.' });
+    }
+
+    const student = identifier.includes('@')
+      ? await prisma.student.findUnique({ where: { email: cleanEmail(identifier) } })
+      : await prisma.student.findUnique({ where: { studentId: identifier } });
+    if (!student || !student.email || !student.emailVerifiedAt) {
+      return res.status(400).json({ error: 'Invalid or expired reset code.' });
+    }
+
+    const validOtp = await findStudentOtp(student.email, 'STUDENT_PIN_RESET', otpCode);
+    if (!validOtp) return res.status(400).json({ error: 'Invalid or expired reset code.' });
+
+    const pinHash = await bcrypt.hash(newPin, 10);
+    await prisma.$transaction([
+      prisma.emailOtp.update({ where: { id: validOtp.id }, data: { used: true } }),
+      prisma.student.update({ where: { id: student.id }, data: { pinHash } }),
+    ]);
+    return res.json({ message: 'PIN updated. You can now check in with your new PIN.' });
+  } catch (error) {
+    console.error('Student PIN reset failed:', error.message);
+    return res.status(500).json({ error: 'Unable to reset your PIN right now.' });
+  }
+});
+
+router.post('/recovery-email/verify', async (req, res) => {
+  try {
+    const session = await validateStudentSessionLocation(req.body, res);
+    if (!session) return;
+    const studentId = typeof req.body.studentId === 'string' ? req.body.studentId.trim() : '';
+    const email = cleanEmail(req.body.email);
+    const pin = String(req.body.pin || '');
+    const otpCode = String(req.body.otpCode || '').trim();
+    if (!studentId || !isValidEmailAddress(email) || !pin || !/^\d{6}$/.test(otpCode)) {
+      return res.status(400).json({ error: 'Student ID, current PIN, email, and 6-digit code are required.' });
+    }
+
+    const student = await prisma.student.findUnique({ where: { studentId } });
+    if (!student || student.pinHash === 'OFFLINE_CREATED' ||
+        !(await bcrypt.compare(pin, student.pinHash))) {
+      return res.status(401).json({ error: 'Student ID or current PIN is incorrect.' });
+    }
+
+    const emailOwner = await prisma.student.findUnique({ where: { email } });
+    if (emailOwner && emailOwner.id !== student.id) {
+      return res.status(409).json({ error: 'That email is already linked to another student account.' });
+    }
+
+    const validOtp = await findStudentOtp(email, 'STUDENT_RECOVERY_EMAIL', otpCode);
+    if (!validOtp) return res.status(400).json({ error: 'Invalid or expired email verification code.' });
+
+    await prisma.$transaction([
+      prisma.emailOtp.update({ where: { id: validOtp.id }, data: { used: true } }),
+      prisma.student.update({
+        where: { id: student.id },
+        data: { email, emailVerifiedAt: new Date() },
+      }),
+    ]);
+    return res.json({ message: 'Recovery email verified and saved to your student account.' });
+  } catch (error) {
+    console.error('Student recovery email verification failed:', error.message);
+    return res.status(500).json({ error: 'Unable to save the recovery email right now.' });
+  }
+});
 
 function randomCheckDelayMs() {
   return crypto.randomInt(5, 16) * 60 * 1000;
@@ -207,6 +443,8 @@ router.get('/session/:sessionToken', async (req, res) => {
 router.post('/checkin', async (req, res) => {
   try {
     const { sessionToken, studentId, fullName, pin, lat, lng, isFirstTime } = req.body;
+    const email = cleanEmail(req.body.email);
+    const otpCode = String(req.body.otpCode || '').trim();
     if (!sessionToken || !studentId || !pin || lat === undefined || lng === undefined) {
       return res.status(400).json({ error: 'Student ID, PIN, session token, and GPS coordinates are required.' });
     }
@@ -238,17 +476,31 @@ router.post('/checkin', async (req, res) => {
       if (!fullName || !fullName.trim()) {
         return res.status(400).json({ error: 'Full Name is required for first-time registration.' });
       }
+      if (!isValidEmailAddress(email) || !/^\d{6}$/.test(otpCode)) {
+        return res.status(400).json({ error: 'Verify a recovery email with its 6-digit code before registering.' });
+      }
+      const emailOwner = await prisma.student.findUnique({ where: { email } });
+      if (emailOwner && emailOwner.studentId !== cleanStudentId) {
+        return res.status(409).json({ error: 'That email is already linked to another student account.' });
+      }
+      const registrationOtp = await findStudentOtp(email, 'STUDENT_REGISTER', otpCode);
+      if (!registrationOtp) {
+        return res.status(400).json({ error: 'Invalid or expired student email verification code.' });
+      }
+      await prisma.emailOtp.update({ where: { id: registrationOtp.id }, data: { used: true } });
       const pinHash = await bcrypt.hash(String(pin), 10);
       if (student) {
         student = await prisma.student.update({
           where: { id: student.id },
-          data: { fullName: fullName.trim(), pinHash },
+          data: { fullName: fullName.trim(), pinHash, email, emailVerifiedAt: new Date() },
         });
       } else {
         student = await prisma.student.create({
           data: {
             studentId: cleanStudentId,
             fullName: fullName.trim(),
+            email,
+            emailVerifiedAt: new Date(),
             pinHash,
           },
         });
@@ -309,14 +561,17 @@ router.post('/checkin', async (req, res) => {
     });
 
     if (isNewCheckIn) {
-      req.app.get('io')?.to('lecturer:' + session.class.lecturerId).emit('attendance:checked-in', {
+      const checkInAlert = {
         sessionId: session.id,
         courseName: session.class.courseName,
         className: session.class.className,
         studentId: student.studentId,
         studentName: student.fullName,
         checkInTime: record.checkInTime,
-      });
+      };
+      req.app.get('io')?.to('lecturer:' + session.class.lecturerId).emit('attendance:checked-in', checkInAlert);
+      notifyLecturerCheckIn(session.class.lecturerId, checkInAlert)
+        .catch((pushError) => console.error('Lecturer push alert failed:', pushError.message));
     }
 
     res.json({

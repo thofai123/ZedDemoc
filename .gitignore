@@ -4,3 +4,8 @@ dist/
 .expo/
 *.log
 *.zip
+
+# Environment files and service account keys stay out of Git.
+.env.*
+!.env.example
+frontend/android/app/google-services.json

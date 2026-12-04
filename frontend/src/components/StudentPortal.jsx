@@ -29,6 +29,17 @@ export default function StudentPortal({ sessionToken }) {
   const [studentId, setStudentId] = useState('');
   const [fullName, setFullName] = useState('');
   const [pin, setPin] = useState('');
+  const [studentEmail, setStudentEmail] = useState('');
+  const [studentOtpCode, setStudentOtpCode] = useState('');
+  const [studentOtpSent, setStudentOtpSent] = useState(false);
+  const [studentActionMessage, setStudentActionMessage] = useState('');
+  const [studentActionError, setStudentActionError] = useState('');
+  const [studentActionLoading, setStudentActionLoading] = useState(false);
+  const [showPinRecovery, setShowPinRecovery] = useState(false);
+  const [pinRecoveryIdentifier, setPinRecoveryIdentifier] = useState('');
+  const [pinRecoveryCodeSent, setPinRecoveryCodeSent] = useState(false);
+  const [pinRecoveryCode, setPinRecoveryCode] = useState('');
+  const [newPin, setNewPin] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -304,6 +315,117 @@ export default function StudentPortal({ sessionToken }) {
     };
   }, [checkedInRecord, checkedOutMessage, gateError, isAndroidApp, backgroundTrackingState]);
 
+  async function sendStudentEmailCode(purpose) {
+    setStudentActionError('');
+    setStudentActionMessage('');
+    if (!studentId.trim() || !studentEmail.trim()) {
+      setStudentActionError('Enter the Student ID and email address first.');
+      return;
+    }
+    if (purpose === 'STUDENT_RECOVERY_EMAIL' && !pin) {
+      setStudentActionError('Enter your current PIN to protect the recovery email change.');
+      return;
+    }
+
+    setStudentActionLoading(true);
+    try {
+      const payload = { purpose, studentId: studentId.trim(), email: studentEmail.trim(), sessionToken, lat: coords?.lat, lng: coords?.lng };
+      if (purpose === 'STUDENT_RECOVERY_EMAIL') payload.pin = pin;
+      const result = await apiRequest('/students/send-otp', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setStudentOtpSent(true);
+      setStudentOtpCode('');
+      setStudentActionMessage(result.message);
+    } catch (error) {
+      setStudentOtpSent(false);
+      setStudentActionError(error.message);
+    } finally {
+      setStudentActionLoading(false);
+    }
+  }
+
+  async function verifyStudentRecoveryEmail() {
+    setStudentActionError('');
+    setStudentActionMessage('');
+    setStudentActionLoading(true);
+    try {
+      const result = await apiRequest('/students/recovery-email/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          studentId: studentId.trim(),
+          sessionToken,
+          lat: coords?.lat,
+          lng: coords?.lng,
+          pin,
+          email: studentEmail.trim(),
+          otpCode: studentOtpCode,
+        }),
+      });
+      setStudentActionMessage(result.message);
+      setStudentOtpSent(false);
+      setStudentOtpCode('');
+    } catch (error) {
+      setStudentActionError(error.message);
+    } finally {
+      setStudentActionLoading(false);
+    }
+  }
+
+  async function sendPinRecoveryCode() {
+    setStudentActionError('');
+    setStudentActionMessage('');
+    if (!pinRecoveryIdentifier.trim()) {
+      setStudentActionError('Enter your Student ID or verified recovery email.');
+      return;
+    }
+    setStudentActionLoading(true);
+    try {
+      const result = await apiRequest('/students/recovery/send-code', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: pinRecoveryIdentifier.trim(), sessionToken, lat: coords?.lat, lng: coords?.lng }),
+      });
+      setPinRecoveryCodeSent(true);
+      setStudentActionMessage(result.message);
+    } catch (error) {
+      setStudentActionError(error.message);
+    } finally {
+      setStudentActionLoading(false);
+    }
+  }
+
+  async function resetStudentPin() {
+    setStudentActionError('');
+    setStudentActionMessage('');
+    setStudentActionLoading(true);
+    try {
+      const result = await apiRequest('/students/recovery/reset-pin', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: pinRecoveryIdentifier.trim(),
+          sessionToken,
+          lat: coords?.lat,
+          lng: coords?.lng,
+          otpCode: pinRecoveryCode,
+          newPin,
+        }),
+      });
+      setStudentActionMessage(result.message);
+      setPinRecoveryCodeSent(false);
+      setPinRecoveryCode('');
+      setNewPin('');
+      if (!pinRecoveryIdentifier.includes('@')) {
+        setStudentId(pinRecoveryIdentifier.trim());
+        setPin('');
+      }
+    } catch (error) {
+      setStudentActionError(error.message);
+    } finally {
+      setStudentActionLoading(false);
+    }
+  }
+
   async function handleStudentSubmit(e) {
     e.preventDefault();
     setFormError('');
@@ -311,7 +433,7 @@ export default function StudentPortal({ sessionToken }) {
     try {
       const res = await apiRequest('/students/checkin', {
         method: 'POST',
-        body: JSON.stringify({ sessionToken, studentId, fullName, pin, lat: coords.lat, lng: coords.lng, isFirstTime }),
+        body: JSON.stringify({ sessionToken, studentId, fullName, pin, email: studentEmail, otpCode: studentOtpCode, lat: coords.lat, lng: coords.lng, isFirstTime }),
       });
       localStorage.setItem(activeStorageKey, JSON.stringify(res));
       setCheckedInRecord(res);
@@ -500,11 +622,62 @@ export default function StudentPortal({ sessionToken }) {
           <label htmlFor="student-id" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Unique Student ID</label>
           <input id="student-id" name="username" autoComplete="username" className="input-field" placeholder="e.g., 202145892" value={studentId} onChange={(e) => setStudentId(e.target.value)} required />
         </div>
-        <div>
-          <label htmlFor="student-pin" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>PIN Password (Max 6 letters/numbers)</label>
-          <input id="student-pin" name="password" type="password" autoComplete="current-password" maxLength={6} className="input-field" placeholder="Up to 6 characters" value={pin} onChange={(e) => setPin(e.target.value)} required />
-        </div>
-        <button type="submit" className="btn-primary" disabled={submitting}>{submitting ? 'Verifying...' : isFirstTime ? 'Register & Check In' : 'Log In & Mark Attending'}</button>
+        {isFirstTime && (
+          <div>
+            <label htmlFor="student-recovery-email" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Recovery email</label>
+            <input id="student-recovery-email" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} required />
+            <button type="button" className="btn-secondary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_REGISTER')}>
+              {studentActionLoading ? 'Sending code…' : studentOtpSent ? 'Send another code' : 'Verify email and send code'}
+            </button>
+            {studentOtpSent && (
+              <div style={{ marginTop: '10px' }}>
+                <label htmlFor="student-email-code" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>6-digit email code</label>
+                <input id="student-email-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
+              </div>
+            )}
+          </div>
+        )}
+        {!isFirstTime && (
+          <details style={{ border: '1px solid #dbe6f3', borderRadius: '10px', padding: '12px' }}>
+            <summary style={{ cursor: 'pointer', color: '#245ee6', fontWeight: 700 }}>Add or update recovery email</summary>
+            <p style={{ color: '#60758f', fontSize: '0.82rem', margin: '9px 0' }}>This requires your current PIN. Students with older accounts can add an email here before they need PIN recovery.</p>
+            <label htmlFor="student-recovery-email" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Recovery email</label>
+            <input id="student-recovery-email" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} />
+            <button type="button" className="btn-secondary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_RECOVERY_EMAIL')}>
+              {studentActionLoading ? 'Sending code…' : studentOtpSent ? 'Send another code' : 'Send verification code'}
+            </button>
+            {studentOtpSent && (
+              <div style={{ marginTop: '10px' }}>
+                <label htmlFor="student-email-code" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>6-digit email code</label>
+                <input id="student-email-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                <button type="button" className="btn-primary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading || studentOtpCode.length !== 6} onClick={verifyStudentRecoveryEmail}>Verify and save email</button>
+              </div>
+            )}
+          </details>
+        )}
+        {studentActionMessage && <div role="status" style={{ color: '#176c59', background: '#eaf8f3', borderRadius: '8px', padding: '9px', fontSize: '0.84rem' }}>{studentActionMessage}</div>}
+        {studentActionError && <div role="alert" style={{ color: '#a12835', background: '#fff0f1', borderRadius: '8px', padding: '9px', fontSize: '0.84rem' }}>{studentActionError}</div>}
+        <button type="submit" className="btn-primary" disabled={submitting || (isFirstTime && (!studentOtpSent || studentOtpCode.length !== 6))}>{submitting ? 'Verifying...' : isFirstTime ? 'Register & Check In' : 'Log In & Mark Attending'}</button>
+        {!isFirstTime && (
+          <button type="button" className="btn-secondary" style={{ width: '100%' }} onClick={() => { setShowPinRecovery((value) => !value); setStudentActionError(''); setStudentActionMessage(''); }}>
+            {showPinRecovery ? 'Close PIN recovery' : 'Forgot your PIN?'}
+          </button>
+        )}
+        {showPinRecovery && !isFirstTime && (
+          <section style={{ border: '1px solid #dbe6f3', borderRadius: '12px', padding: '14px', display: 'grid', gap: '10px' }}>
+            <strong style={{ color: '#19365c' }}>Reset your check-in PIN</strong>
+            <p style={{ margin: 0, color: '#60758f', fontSize: '0.84rem' }}>We send the code to the verified recovery email saved on your student account.</p>
+            <input aria-label="Student ID or recovery email" autoComplete="username" className="input-field" placeholder="Student ID or recovery email" value={pinRecoveryIdentifier} onChange={(e) => { setPinRecoveryIdentifier(e.target.value); setPinRecoveryCodeSent(false); }} />
+            <button type="button" className="btn-secondary" disabled={studentActionLoading} onClick={sendPinRecoveryCode}>{studentActionLoading ? 'Sending code…' : 'Email me a reset code'}</button>
+            {pinRecoveryCodeSent && (
+              <>
+                <input aria-label="6-digit reset code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="6-digit email code" value={pinRecoveryCode} onChange={(e) => setPinRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                <input aria-label="New check-in PIN" type="password" autoComplete="new-password" maxLength={6} className="input-field" placeholder="New PIN (up to 6 letters/numbers)" value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} />
+                <button type="button" className="btn-primary" disabled={studentActionLoading || pinRecoveryCode.length !== 6 || newPin.length < 1} onClick={resetStudentPin}>{studentActionLoading ? 'Updating PIN…' : 'Reset PIN'}</button>
+              </>
+            )}
+          </section>
+        )}
       </form>
     </div>
   );

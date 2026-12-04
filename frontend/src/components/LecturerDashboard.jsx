@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
+import { disableLecturerNotifications, enableLecturerNotifications } from '../notifications/push';
 
 const navItems = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -91,6 +92,10 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(() => Boolean(localStorage.getItem('zedclass_push_token_' + lecturer.id)));
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushMessage, setPushMessage] = useState('');
+  const [pushError, setPushError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
   const [dashboardDetail, setDashboardDetail] = useState(null);
   const [historySessions, setHistorySessions] = useState([]);
@@ -525,6 +530,30 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     finally { setAiLoading(false); }
   }
 
+  async function handleEnableNotifications() {
+    setPushLoading(true);
+    setPushMessage('');
+    setPushError('');
+    try {
+      const message = await enableLecturerNotifications(token, lecturer.id);
+      setPushEnabled(true);
+      setPushMessage(message);
+    } catch (pushSetupError) {
+      setPushError(pushSetupError.message);
+    } finally {
+      setPushLoading(false);
+    }
+  }
+
+  async function handleDashboardLogout() {
+    try {
+      await disableLecturerNotifications(token, lecturer.id);
+    } catch {
+      // Keep sign-out available if offline; the server token can be removed next time.
+    }
+    onLogout();
+  }
+
   async function handleDownloadArchive(archive) {
     try {
       const response = await fetch(`${API_BASE}/sessions/archives/${archive.id}/download`, {
@@ -628,7 +657,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
           <button type="button" className="workspace-date workspace-date-button" onClick={() => openSessionHistory('date', selectedHistoryDate)} aria-label="Open attendance history for a date"><CalendarDays size={20} />{today}</button>
           <span className="workspace-topbar-divider" />
           <button type="button" className="workspace-icon-button" aria-label="Notifications" onClick={() => setShowNotifications(true)}><Bell size={22} /></button>
-          <button type="button" className="workspace-logout" onClick={onLogout}><LogOut size={17} />Log out</button>
+          <button type="button" className="workspace-logout" onClick={handleDashboardLogout}><LogOut size={17} />Log out</button>
         </div>
       </header>
 
@@ -835,7 +864,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
               {aiResponse && (
                 <div className="workspace-ai-answer" aria-live="polite">
                   <div><strong>Attendance insights</strong><button type="button" onClick={() => setAiResponse(null)} aria-label="Clear insights"><X size={17} /></button></div>
-                  <p>{aiResponse.answer}</p>
+                  <p>{aiResponse.answer}</p>{aiResponse.notice && <small style={{ display: 'block', color: '#71839c', marginTop: '6px' }}>{aiResponse.notice}</small>}
                   {aiResponse.metrics && <div className="workspace-ai-metrics">
                     <span><strong>{aiResponse.metrics.totalSessions}</strong>Sessions</span>
                     <span><strong>{aiResponse.metrics.totalAttended}</strong>Attended</span>
@@ -1070,6 +1099,11 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       {showNotifications && (
         <Modal title="Notifications" onClose={() => setShowNotifications(false)}>
           <p className="workspace-modal-copy">{activeSession ? `Your ${activeSession.class.courseName} session is live. ${liveRecords.length} student check-ins recorded.` : 'You’re all caught up. Session and attendance updates will appear here.'}</p>
+
+          <p className="workspace-modal-copy">Enable this device to receive an alert when a student checks in, even while the dashboard is in the background.</p>
+          <button type="button" className="workspace-primary-button" disabled={pushLoading} onClick={handleEnableNotifications}>{pushLoading ? 'Enabling…' : pushEnabled ? 'Refresh notification access' : 'Enable notifications on this device'}</button>
+          {pushMessage && <p role="status" className="workspace-modal-copy" style={{ color: '#13816e' }}>{pushMessage}</p>}
+          {pushError && <p role="alert" className="workspace-modal-copy" style={{ color: '#a12835' }}>{pushError}</p>}
         </Modal>
       )}
 

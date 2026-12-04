@@ -9,3 +9,5 @@ backend/archives
 
 backend/.claude/
 backend/.*
+
+frontend/android/app/google-services.json

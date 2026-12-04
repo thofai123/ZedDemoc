@@ -20,6 +20,7 @@ model Lecturer {
   createdAt    DateTime         @default(now())
   classes      Class[]          // Enforced max 5 classes per lecturer
   archives     SessionArchive[]
+  pushDevices  LecturerPushDevice[]
 }
 
 model Class {
@@ -35,12 +36,14 @@ model Class {
 }
 
 model Student {
-  id        String             @id @default(uuid())
-  studentId String             @unique // Unique Student ID
-  fullName  String
-  pinHash   String             // Hashed PIN (max 6 alphanumeric characters)
-  createdAt DateTime           @default(now())
-  records   AttendanceRecord[]
+  id              String             @id @default(uuid())
+  studentId       String             @unique // Unique Student ID
+  fullName        String
+  email           String?            @unique
+  emailVerifiedAt DateTime?
+  pinHash         String             // Hashed PIN (max 6 alphanumeric characters)
+  createdAt       DateTime           @default(now())
+  records         AttendanceRecord[]
 }
 
 model AttendanceSession {
@@ -111,11 +114,23 @@ model EmailOtp {
   id        String   @id @default(uuid())
   email     String
   codeHash String
-  purpose   String   // "REGISTER" or "RESET_PASSWORD"
+  purpose   String   // Lecturer/student registration and recovery purposes
   expiresAt DateTime
   used      Boolean  @default(false)
   attempts  Int      @default(0)
   createdAt DateTime @default(now())
 
   @@index([email, purpose, createdAt])
+}
+
+model LecturerPushDevice {
+  id         String   @id @default(uuid())
+  lecturerId String
+  lecturer   Lecturer @relation(fields: [lecturerId], references: [id], onDelete: Cascade)
+  token      String   @unique
+  platform   String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([lecturerId])
 }
