@@ -202,19 +202,27 @@ router.post('/checkin', async (req, res) => {
     const cleanStudentId = String(studentId).trim();
     let student = await prisma.student.findUnique({ where: { studentId: cleanStudentId } });
     if (isFirstTime) {
-      if (student) {
+      if (student && student.pinHash !== 'OFFLINE_CREATED') {
         return res.status(409).json({ error: 'This Student ID is already registered. Please log in with your PIN.' });
       }
       if (!fullName || !fullName.trim()) {
         return res.status(400).json({ error: 'Full Name is required for first-time registration.' });
       }
-      student = await prisma.student.create({
-        data: {
-          studentId: cleanStudentId,
-          fullName: fullName.trim(),
-          pinHash: await bcrypt.hash(String(pin), 10),
-        },
-      });
+      const pinHash = await bcrypt.hash(String(pin), 10);
+      if (student) {
+        student = await prisma.student.update({
+          where: { id: student.id },
+          data: { fullName: fullName.trim(), pinHash },
+        });
+      } else {
+        student = await prisma.student.create({
+          data: {
+            studentId: cleanStudentId,
+            fullName: fullName.trim(),
+            pinHash,
+          },
+        });
+      }
     } else {
       if (!student) {
         return res.status(404).json({ error: 'Student ID not found. Please select First-Time Registration.' });

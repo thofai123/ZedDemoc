@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
   CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
@@ -17,6 +17,7 @@ const navItems = [
 ];
 
 const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
+const OFFLINE_MARKS_STORAGE_KEY = 'zeddemoc_pending_manual_marks';
 
 function StatCard({ icon: Icon, title, value, note, tone }) {
   return (
@@ -45,6 +46,7 @@ function Modal({ title, onClose, children }) {
 }
 
 export default function LecturerDashboard({ token, lecturer, onLogout }) {
+  const offlineMarksStorageKey = OFFLINE_MARKS_STORAGE_KEY + '_' + lecturer.id;
   const [overview, setOverview] = useState(null);
   const [classes, setClasses] = useState([]);
   const [archives, setArchives] = useState([]);
@@ -72,6 +74,16 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [offlineStudentId, setOfflineStudentId] = useState('');
   const [offlineFullName, setOfflineFullName] = useState('');
   const [offlineStatus, setOfflineStatus] = useState('ATTENDED');
+  const [pendingOfflineMarks, setPendingOfflineMarks] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(offlineMarksStorageKey) || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  });
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [isSyncingOfflineMarks, setIsSyncingOfflineMarks] = useState(false);
+  const [isSavingOfflineMark, setIsSavingOfflineMark] = useState(false);
+  const offlineMarkSyncRef = useRef(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiCourseId, setAiCourseId] = useState('');
   const [aiResponse, setAiResponse] = useState(null);
@@ -126,6 +138,26 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   }, [token]);
 
   useEffect(() => {
+    function handleOnline() {
+      setIsOnline(true);
+      flushPendingOfflineMarks();
+    }
+    function handleOffline() {
+      setIsOnline(false);
+    }
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    setIsOnline(navigator.onLine);
+    if (navigator.onLine) flushPendingOfflineMarks();
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [token, rangeDays]);
+
+  useEffect(() => {
     if (!activeSession) return undefined;
 
     const tick = () => {
@@ -162,6 +194,33 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
         ? a.yearOfStudy - b.yearOfStudy
         : a.courseName.localeCompare(b.courseName));
   }, [classes, query, sortByYear]);
+
+  const liveRecordsWithPending = useMemo(() => {
+    const forSession = pendingOfflineMarks.filter((mark) => activeSession && mark.sessionId === activeSession.id);
+    const latestByStudent = new Map();
+    forSession.forEach((mark) => latestByStudent.set(mark.studentId, mark));
+    const knownStudentIds = new Set();
+    const merged = liveRecords.map((record) => {
+      const studentId = record.student?.studentId || '';
+      knownStudentIds.add(studentId);
+      const pending = latestByStudent.get(studentId);
+      return pending ? { ...record, status: pending.status, manualLecturerEdit: true, pendingSync: true } : record;
+    });
+    for (const mark of latestByStudent.values()) {
+      if (knownStudentIds.has(mark.studentId)) continue;
+      merged.push({
+        id: 'pending-' + mark.clientId,
+        student: { studentId: mark.studentId, fullName: mark.fullName },
+        status: mark.status,
+        checkInTime: mark.queuedAt,
+        totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+        minutesOutOfRange: 0,
+        manualLecturerEdit: true,
+        pendingSync: true,
+      });
+    }
+    return merged;
+  }, [activeSession?.id, liveRecords, pendingOfflineMarks]);
 
   const summary = overview?.summary || {};
   const chartDays = overview?.attendanceByDay || [];
@@ -239,25 +298,134 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     } catch (err) { setError(err.message); }
   }
 
+  function readPendingOfflineMarks() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(offlineMarksStorageKey) || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  }
+
+  function persistPendingOfflineMarks(queue) {
+    localStorage.setItem(offlineMarksStorageKey, JSON.stringify(queue));
+    setPendingOfflineMarks(queue);
+  }
+
+  function queueOfflineMark(mark) {
+    const queue = readPendingOfflineMarks();
+    if (queue.length >= 500) throw new Error('This device has 500 unsynced attendance changes. Reconnect and sync before adding more.');
+    const queuedMark = {
+      ...mark,
+      clientId: Date.now() + '-' + Math.random().toString(36).slice(2),
+      queuedAt: new Date().toISOString(),
+    };
+    persistPendingOfflineMarks([...queue, queuedMark]);
+    return queuedMark;
+  }
+
+  async function flushPendingOfflineMarks() {
+    if (!navigator.onLine || offlineMarkSyncRef.current) return;
+    const firstQueue = readPendingOfflineMarks();
+    if (firstQueue.length === 0) {
+      setPendingOfflineMarks([]);
+      return;
+    }
+
+    offlineMarkSyncRef.current = true;
+    setIsSyncingOfflineMarks(true);
+    let syncedCount = 0;
+    try {
+      while (true) {
+        const queue = readPendingOfflineMarks();
+        if (queue.length === 0) break;
+        const sessionId = queue[0].sessionId;
+        const batch = queue.filter((mark) => mark.sessionId === sessionId);
+        await apiRequest('/sessions/' + encodeURIComponent(sessionId) + '/offline-marks/sync', {
+          method: 'POST',
+          body: JSON.stringify({
+            marks: batch.map(({ studentId, fullName, status }) => ({ studentId, fullName, status })),
+          }),
+        }, token);
+        const syncedIds = new Set(batch.map((mark) => mark.clientId));
+        persistPendingOfflineMarks(readPendingOfflineMarks().filter((mark) => !syncedIds.has(mark.clientId)));
+        syncedCount += batch.length;
+      }
+
+      setError('');
+      setStatusMsg(syncedCount + ' queued manual attendance change(s) synced.');
+      refreshDashboard(rangeDays);
+    } catch (err) {
+      setError('Could not sync queued attendance changes: ' + err.message);
+    } finally {
+      offlineMarkSyncRef.current = false;
+      setIsSyncingOfflineMarks(false);
+    }
+  }
+
   async function handleOfflineSave(event) {
     event.preventDefault();
     if (!activeSession) return;
-    try {
-      await apiRequest(`/sessions/${activeSession.id}/offline-mark`, {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId: offlineStudentId,
-          fullName: offlineFullName,
-          status: offlineStatus,
-        }),
-      }, token);
+    setError('');
+
+    const mark = {
+      sessionId: activeSession.id,
+      studentId: offlineStudentId.trim(),
+      fullName: offlineFullName.trim(),
+      status: offlineStatus,
+    };
+
+    function clearManualForm() {
       setOfflineStudentId('');
       setOfflineFullName('');
+    }
+
+    if (!navigator.onLine) {
+      try {
+        queueOfflineMark(mark);
+        clearManualForm();
+        setStatusMsg('Attendance saved on this device. It will sync when the connection returns.');
+      } catch (err) { setError(err.message); }
+      return;
+    }
+
+    if (readPendingOfflineMarks().length > 0) {
+      await flushPendingOfflineMarks();
+      if (readPendingOfflineMarks().length > 0) {
+        try {
+          queueOfflineMark(mark);
+          clearManualForm();
+          setStatusMsg('Attendance queued behind earlier changes and will sync when they finish.');
+        } catch (err) { setError(err.message); }
+        return;
+      }
+    }
+
+    setIsSavingOfflineMark(true);
+    try {
+      await apiRequest('/sessions/' + encodeURIComponent(activeSession.id) + '/offline-mark', {
+        method: 'POST',
+        body: JSON.stringify({ studentId: mark.studentId, fullName: mark.fullName, status: mark.status }),
+      }, token);
+      clearManualForm();
       setStatusMsg('Manual attendance record saved.');
-      const data = await apiRequest(`/sessions/${activeSession.id}/live`, {}, token);
-      setLiveRecords(data.session.records || []);
+      try {
+        const data = await apiRequest('/sessions/' + encodeURIComponent(activeSession.id) + '/live', {}, token);
+        setLiveRecords(data.session.records || []);
+      } catch { /* The saved record will appear on the next live refresh. */ }
       refreshDashboard(rangeDays);
-    } catch (err) { setError(err.message); }
+    } catch (err) {
+      if (err.message.startsWith('Cannot reach ZedDemoc server') || !navigator.onLine) {
+        setIsOnline(false);
+        try {
+          queueOfflineMark(mark);
+          clearManualForm();
+          setStatusMsg('Attendance saved on this device. It will sync when the connection returns.');
+        } catch (queueError) { setError(queueError.message); }
+      } else {
+        setError(err.message);
+      }
+    } finally {
+      setIsSavingOfflineMark(false);
+    }
   }
 
   async function handleAskAi(prompt = aiPrompt, classId = aiCourseId) {
@@ -382,6 +550,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
             {error && <div className="workspace-alert is-error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss"><X size={18} /></button></div>}
             {statusMsg && <div className="workspace-alert" role="status">{statusMsg}<button onClick={() => setStatusMsg('')} aria-label="Dismiss"><X size={18} /></button></div>}
+            {pendingOfflineMarks.length > 0 && (
+              <div className="workspace-alert" role="status">
+                <span>{isSyncingOfflineMarks ? 'Syncing manual attendance changes...' : pendingOfflineMarks.length + ' manual attendance change(s) saved on this device.'}</span>
+                {isOnline && <button type="button" onClick={flushPendingOfflineMarks} disabled={isSyncingOfflineMarks}>Sync now</button>}
+              </div>
+            )}
 
             <section className="workspace-stats" aria-label="Attendance summary">
               <StatCard icon={BookOpen} title="My courses" value={String(summary.courseCount ?? classes.length).padStart(2, '0')} note={`${summary.availableCourseSlots ?? Math.max(0, 5 - classes.length)} course slots available`} tone="blue" />
@@ -453,19 +627,19 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                     </div>
                   </div>
 
-                  <div className="workspace-live-table-heading"><h3><Users size={19} />Live attendance</h3><span>{liveRecords.length} check-ins</span></div>
+                  <div className="workspace-live-table-heading"><h3><Users size={19} />Live attendance</h3><span>{liveRecordsWithPending.length} check-ins</span></div>
                   <div className="workspace-table-wrap">
                     <table className="workspace-table">
                       <thead><tr><th>Student ID</th><th>Student</th><th>Check-in</th><th>In range</th><th>Out of range</th><th>Status</th></tr></thead>
                       <tbody>
-                        {liveRecords.length === 0 ? (
+                        {liveRecordsWithPending.length === 0 ? (
                           <tr><td colSpan="6" className="workspace-table-empty">Waiting for students to check in from within the classroom geofence.</td></tr>
-                        ) : liveRecords.map((record) => (
+                        ) : liveRecordsWithPending.map((record) => (
                           <tr key={record.id}>
                             <td>{record.student.studentId}</td><td>{record.student.fullName}</td>
                             <td>{new Date(record.checkInTime).toLocaleTimeString('en-GB')}</td>
                             <td>{record.totalMinutesInRange} min</td><td>{record.minutesOutOfRange} min</td>
-                            <td><span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span></td>
+                            <td><span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span>{record.pendingSync && <small style={{ display: 'block', color: '#b45309', marginTop: '4px' }}>Saved offline</small>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -474,13 +648,14 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
                   <details className="workspace-manual-edit">
                     <summary><WifiOff size={17} />Manual attendance override</summary>
+                    <p style={{ color: '#64748b', fontSize: '0.88rem', margin: '8px 0 12px' }}>{isOnline ? 'Edits save to the server now. If the connection drops, they are kept on this device and synced later.' : 'You are offline. Edits are kept on this device and will sync when the connection returns.'}</p>
                     <form onSubmit={handleOfflineSave}>
                       <input className="input-field" placeholder="Student ID" value={offlineStudentId} onChange={(event) => setOfflineStudentId(event.target.value)} required />
                       <input className="input-field" placeholder="Student full name" value={offlineFullName} onChange={(event) => setOfflineFullName(event.target.value)} required />
                       <select className="input-field" value={offlineStatus} onChange={(event) => setOfflineStatus(event.target.value)}>
                         <option value="ATTENDED">Attended</option><option value="ATTENDING">Attending</option><option value="ABSENT">Absent</option>
                       </select>
-                      <button type="submit" className="btn-secondary">Save attendance</button>
+                      <button type="submit" className="btn-secondary" disabled={isSavingOfflineMark}>{isSavingOfflineMark ? 'Saving...' : 'Save attendance'}</button>
                     </form>
                   </details>
                 </div>

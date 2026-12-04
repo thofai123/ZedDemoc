@@ -9,6 +9,46 @@ const { finalizeSessionRecords } = require('../utils/finalize');
 
 const router = express.Router();
 
+function normalizeManualAttendanceMark(mark) {
+  if (!mark || typeof mark !== 'object') return null;
+  const studentId = typeof mark.studentId === 'string' ? mark.studentId.trim() : '';
+  const fullName = typeof mark.fullName === 'string' ? mark.fullName.trim() : '';
+  if (!studentId || studentId.length > 80 || !fullName || fullName.length > 120 ||
+      !['ATTENDING', 'ATTENDED', 'ABSENT'].includes(mark.status)) return null;
+  return { studentId, fullName, status: mark.status };
+}
+
+async function upsertManualAttendanceRecord(sessionId, mark) {
+  let student = await prisma.student.findUnique({ where: { studentId: mark.studentId } });
+  if (!student) {
+    student = await prisma.student.create({
+      data: { studentId: mark.studentId, fullName: mark.fullName, pinHash: 'OFFLINE_CREATED' },
+    });
+  }
+
+  const markedAt = new Date();
+  return prisma.attendanceRecord.upsert({
+    where: { sessionId_studentId: { sessionId, studentId: student.id } },
+    update: {
+      status: mark.status,
+      manualLecturerEdit: true,
+      totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+      checkOutTime: mark.status === 'ATTENDED' ? markedAt : null,
+    },
+    create: {
+      sessionId,
+      studentId: student.id,
+      status: mark.status,
+      totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+      manualLecturerEdit: true,
+      checkInTime: markedAt,
+      lastPingTime: markedAt,
+      checkOutTime: mark.status === 'ATTENDED' ? markedAt : null,
+    },
+    include: { student: true },
+  });
+}
+
 router.get('/active', authenticateLecturer, async (req, res) => {
   try {
     const now = new Date();
@@ -118,52 +158,53 @@ router.get('/:id/live', authenticateLecturer, async (req, res) => {
 
 router.post('/:id/offline-mark', authenticateLecturer, async (req, res) => {
   try {
-    const { studentId, fullName, status } = req.body;
-    if (!studentId || !fullName || !['ATTENDING', 'ATTENDED', 'ABSENT'].includes(status)) {
-      return res.status(400).json({ error: 'Valid studentId, fullName, and status are required.' });
+    const session = await prisma.attendanceSession.findFirst({
+      where: { id: req.params.id, class: { lecturerId: req.lecturer.id } },
+    });
+    if (!session) return res.status(404).json({ error: 'Session not found.' });
+
+    const mark = normalizeManualAttendanceMark(req.body);
+    if (!mark) {
+      return res.status(400).json({ error: 'Enter a student ID (max 80 characters), full name (max 120 characters), and valid attendance status.' });
     }
 
-    let student = await prisma.student.findUnique({ where: { studentId: studentId.trim() } });
-    if (!student) {
-      student = await prisma.student.create({
-        data: {
-          studentId: studentId.trim(),
-          fullName: fullName.trim(),
-          pinHash: 'OFFLINE_CREATED',
-        },
-      });
-    }
-
-    const record = await prisma.attendanceRecord.upsert({
-      where: { sessionId_studentId: { sessionId: req.params.id, studentId: student.id } },
-      update: {
-        status,
-        manualLecturerEdit: true,
-        totalMinutesInRange: status === 'ATTENDED' ? 60 : 0,
-        checkOutTime: status === 'ATTENDED' ? new Date() : null,
-      },
-      create: {
-        sessionId: req.params.id,
-        studentId: student.id,
-        status,
-        totalMinutesInRange: status === 'ATTENDED' ? 60 : 0,
-        manualLecturerEdit: true,
-        checkOutTime: status === 'ATTENDED' ? new Date() : null,
-      },
-      include: { student: true },
-    });
-
-    await prisma.attendanceSession.update({
-      where: { id: req.params.id },
-      data: { isOfflineSync: true },
-    });
-
-    res.json({ message: 'Offline attendance record saved.', record });
+    const record = await upsertManualAttendanceRecord(session.id, mark);
+    await prisma.attendanceSession.update({ where: { id: session.id }, data: { isOfflineSync: true } });
+    if (!session.isActive) await archiveSessionToZip(session.id, { force: true });
+    res.json({ message: 'Manual attendance record saved.', record });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to save offline record.', details: err.message });
+    res.status(500).json({ error: 'Failed to save manual attendance record.', details: err.message });
   }
 });
 
+router.post('/:id/offline-marks/sync', authenticateLecturer, async (req, res) => {
+  try {
+    const session = await prisma.attendanceSession.findFirst({
+      where: { id: req.params.id, class: { lecturerId: req.lecturer.id } },
+    });
+    if (!session) return res.status(404).json({ error: 'Session not found.' });
+
+    const { marks } = req.body;
+    if (!Array.isArray(marks) || marks.length < 1 || marks.length > 500) {
+      return res.status(400).json({ error: 'Provide between 1 and 500 queued attendance changes.' });
+    }
+    const normalizedMarks = marks.map(normalizeManualAttendanceMark);
+    if (normalizedMarks.some((mark) => !mark)) {
+      return res.status(400).json({ error: 'Every queued change must include a valid student ID, full name, and attendance status.' });
+    }
+
+    const records = [];
+    for (const mark of normalizedMarks) {
+      records.push(await upsertManualAttendanceRecord(session.id, mark));
+    }
+    await prisma.attendanceSession.update({ where: { id: session.id }, data: { isOfflineSync: true } });
+    if (!session.isActive) await archiveSessionToZip(session.id, { force: true });
+
+    res.json({ message: 'Queued manual attendance changes saved.', syncedCount: records.length, records });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to sync manual attendance changes.', details: err.message });
+  }
+});
 router.delete('/:id/cancel', authenticateLecturer, async (req, res) => {
   try {
     const session = await prisma.attendanceSession.findFirst({

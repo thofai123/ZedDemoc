@@ -26,11 +26,11 @@ function getZambianCalendarYear() {
 }
 
 // Safely compress session attendance into a daily ZIP archive
-async function archiveSessionToZip(sessionId) {
+async function archiveSessionToZip(sessionId, { force = false } = {}) {
   const session = await prisma.attendanceSession.findUnique({
     where: { id: sessionId },
     include: {
-      class: { include: { lecturer: true } },
+      class: true,
       records: { include: { student: true } },
     },
   });
@@ -40,7 +40,7 @@ async function archiveSessionToZip(sessionId) {
   const existing = await prisma.sessionArchive.findUnique({
     where: { sessionId },
   });
-  if (existing) return existing;
+  if (existing && !force) return existing;
 
   const started = new Date(session.startedAt);
   const dayName = started.toLocaleDateString('en-US', { weekday: 'Long', timeZone: 'Africa/Lusaka' }).replace(/[^a-zA-Z]/g, '') ||
@@ -52,6 +52,7 @@ async function archiveSessionToZip(sessionId) {
   if (!fs.existsSync(archivesDir)) fs.mkdirSync(archivesDir, { recursive: true });
 
   const filePath = path.join(archivesDir, fileName);
+  const outputFilePath = existing && force ? `${filePath}.tmp-${Date.now()}` : filePath;
 
   // Build CSV & JSON reports
   const csvHeader = 'Student_ID,Full_Name,Status,Check_In,Check_Out,Minutes_In_Range,Minutes_Out_Of_Range,Random_Checks_Passed,Manual_Edit\n';
@@ -70,17 +71,42 @@ async function archiveSessionToZip(sessionId) {
   ).join('\n');
 
   await new Promise((resolve, reject) => {
-    const output = fs.createWriteStream(filePath);
+    const output = fs.createWriteStream(outputFilePath);
     const archive = archiver('zip', { zlib: { level: 9 } });
 
     output.on('close', resolve);
+    output.on('error', reject);
     archive.on('error', reject);
 
     archive.pipe(output);
     archive.append(csvHeader + csvRows, { name: `${dayName}_${dateStr}_${safeCourse}.csv` });
-    archive.append(JSON.stringify(session, null, 2), { name: `${dayName}_${dateStr}_${safeCourse}.json` });
+    const archiveSession = {
+      ...session,
+      records: session.records.map(({ student, ...record }) => ({
+        ...record,
+        student: {
+          id: student.id,
+          studentId: student.studentId,
+          fullName: student.fullName,
+          createdAt: student.createdAt,
+        },
+      })),
+    };
+    archive.append(JSON.stringify(archiveSession, null, 2), { name: dayName + '_' + dateStr + '_' + safeCourse + '.json' });
     archive.finalize();
   });
+
+  if (existing && force) {
+    fs.renameSync(outputFilePath, filePath);
+    const updatedArchive = await prisma.sessionArchive.update({
+      where: { sessionId },
+      data: { fileName, filePath, calendarYear: session.class.calendarYear },
+    });
+    if (existing.filePath !== filePath && fs.existsSync(existing.filePath)) {
+      fs.unlinkSync(existing.filePath);
+    }
+    return updatedArchive;
+  }
 
   return prisma.sessionArchive.create({
     data: {
