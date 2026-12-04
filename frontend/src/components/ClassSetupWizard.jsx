@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { apiRequest } from '../api';
 
-export default function ClassSetupWizard({ token, existingCount, onComplete }) {
+export default function ClassSetupWizard({ token, existingCount, editingClass = null, onComplete }) {
   const [stepCount, setStepCount] = useState(existingCount);
-  const [className, setClassName] = useState('');
-  const [yearOfStudy, setYearOfStudy] = useState('1');
-  const [courseName, setCourseName] = useState('');
+  const [className, setClassName] = useState(editingClass?.className || '');
+  const [yearOfStudy, setYearOfStudy] = useState(String(editingClass?.yearOfStudy || '1'));
+  const [courseName, setCourseName] = useState(editingClass?.courseName || '');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -17,13 +17,17 @@ export default function ClassSetupWizard({ token, existingCount, onComplete }) {
     setLoading(true);
     try {
       await apiRequest(
-        '/classes',
+        editingClass ? `/classes/${editingClass.id}` : '/classes',
         {
-          method: 'POST',
+          method: editingClass ? 'PUT' : 'POST',
           body: JSON.stringify({ className, yearOfStudy, courseName }),
         },
         token
       );
+      if (editingClass) {
+        onComplete();
+        return;
+      }
       const nextCount = stepCount + 1;
       setStepCount(nextCount);
       setClassName('');
@@ -42,15 +46,15 @@ export default function ClassSetupWizard({ token, existingCount, onComplete }) {
   return (
     <div className="glass-card" style={{ maxWidth: '520px', margin: '32px auto', padding: '28px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-        <span className="badge badge-attending">Class {currentClassNumber} of 5 Max</span>
-        <span style={{ fontSize: '0.85rem', color: '#0369a1' }}>{5 - stepCount} slots left</span>
+        <span className="badge badge-attending">{editingClass ? 'Course details' : `Class ${currentClassNumber} of 5 Max`}</span>
+        {!editingClass && <span style={{ fontSize: '0.85rem', color: '#0369a1' }}>{5 - stepCount} slots left</span>}
       </div>
 
       <h2 style={{ margin: '0 0 8px', color: '#0c4a6e' }}>
-        Register Class #{currentClassNumber}
+        {editingClass ? 'Edit course' : `Register Class #${currentClassNumber}`}
       </h2>
       <p style={{ margin: '0 0 20px', color: '#475569', fontSize: '0.92rem' }}>
-        Enter the class details you teach or administer. You can register up to 5 classes total.
+        {editingClass ? 'Update the course name, class group, or year. Existing attendance records will stay attached to this course.' : 'Enter the class details you teach or administer. You can register up to 5 classes total.'}
       </p>
 
       {error && (
@@ -105,9 +109,11 @@ export default function ClassSetupWizard({ token, existingCount, onComplete }) {
 
         <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
           <button type="submit" className="btn-primary" style={{ flex: 1 }} disabled={loading}>
-            {loading ? 'Saving...' : currentClassNumber < 5 ? 'Save & Add Next Class' : 'Save Final Class & Finish'}
+            {loading ? 'Saving...' : editingClass ? 'Save changes' : currentClassNumber < 5 ? 'Save & Add Next Class' : 'Save Final Class & Finish'}
           </button>
-          {stepCount > 0 && (
+          {editingClass ? (
+            <button type="button" className="btn-secondary" onClick={onComplete}>Cancel</button>
+          ) : stepCount > 0 && (
             <button type="button" className="btn-secondary" onClick={onComplete}>
               Done ({stepCount} Saved)
             </button>

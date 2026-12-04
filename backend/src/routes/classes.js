@@ -5,6 +5,17 @@ const { getZambianCalendarYear } = require('../utils/helpers');
 
 const router = express.Router();
 
+function normalizeClassInput(body) {
+  const className = typeof body.className === 'string' ? body.className.trim() : '';
+  const courseName = typeof body.courseName === 'string' ? body.courseName.trim() : '';
+  const yearOfStudy = Number(body.yearOfStudy);
+  if (!className || !courseName || className.length > 100 || courseName.length > 120 ||
+      !Number.isInteger(yearOfStudy) || yearOfStudy < 1 || yearOfStudy > 5) {
+    return null;
+  }
+  return { className, yearOfStudy, courseName };
+}
+
 // GET /api/classes
 router.get('/', authenticateLecturer, async (req, res) => {
   try {
@@ -233,9 +244,11 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
 // POST /api/classes (Enforces Max 5 Classes)
 router.post('/', authenticateLecturer, async (req, res) => {
   try {
-    const { className, yearOfStudy, courseName } = req.body;
-    if (!className || !yearOfStudy || !courseName) {
-      return res.status(400).json({ error: 'Class name, year of study, and course name are required.' });
+    const data = normalizeClassInput(req.body);
+    if (!data) {
+      return res.status(400).json({
+        error: 'Enter a class name (max 100 characters), course name (max 120 characters), and a study year from 1 to 5.',
+      });
     }
 
     const count = await prisma.class.count({ where: { lecturerId: req.lecturer.id } });
@@ -248,9 +261,7 @@ router.post('/', authenticateLecturer, async (req, res) => {
     const newClass = await prisma.class.create({
       data: {
         lecturerId: req.lecturer.id,
-        className: className.trim(),
-        yearOfStudy: Number(yearOfStudy),
-        courseName: courseName.trim(),
+        ...data,
         calendarYear: getZambianCalendarYear(),
       },
     });
@@ -265,4 +276,39 @@ router.post('/', authenticateLecturer, async (req, res) => {
   }
 });
 
+// Update course details without changing attendance history.
+router.put('/:id', authenticateLecturer, async (req, res) => {
+  try {
+    const data = normalizeClassInput(req.body);
+    if (!data) {
+      return res.status(400).json({
+        error: 'Enter a class name (max 100 characters), course name (max 120 characters), and a study year from 1 to 5.',
+      });
+    }
+
+    const existingClass = await prisma.class.findFirst({
+      where: { id: req.params.id, lecturerId: req.lecturer.id },
+      select: { id: true },
+    });
+    if (!existingClass) {
+      return res.status(404).json({ error: 'Course not found.' });
+    }
+
+    const activeSession = await prisma.attendanceSession.findFirst({
+      where: { classId: existingClass.id, isActive: true, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (activeSession) {
+      return res.status(409).json({ error: 'End or cancel the active class session before editing this course.' });
+    }
+
+    const updatedClass = await prisma.class.update({
+      where: { id: existingClass.id },
+      data,
+    });
+    res.json({ class: updatedClass });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update course.', details: err.message });
+  }
+});
 module.exports = router;

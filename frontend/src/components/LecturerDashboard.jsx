@@ -3,7 +3,7 @@ import {
   Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
   CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
   LayoutDashboard, LogOut, Menu, Play, Plus, QrCode, Search, Share2,
-  ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
+  Pencil, ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
 } from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
@@ -62,6 +62,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [activeSection, setActiveSection] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
+  const [editingClass, setEditingClass] = useState(null);
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -304,7 +305,21 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     visitSection('attendance-overview');
   }
 
-  const showSetupWizard = () => setShowWizard(true);
+  const showSetupWizard = () => {
+    setEditingClass(null);
+    setShowWizard(true);
+  };
+
+  function showCourseEditor(course) {
+    setEditingClass(course);
+    setShowWizard(true);
+  }
+
+  function handleWizardComplete() {
+    setShowWizard(false);
+    setEditingClass(null);
+    refreshDashboard(rangeDays);
+  }
 
   return (
     <div className="workspace-app workspace-lecturer">
@@ -346,11 +361,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       <main className="workspace-main" id="overview">
         {showWizard ? (
           <div className="workspace-wizard-wrap">
-            <button type="button" className="workspace-text-button" onClick={() => setShowWizard(false)}>← Back to dashboard</button>
+            <button type="button" className="workspace-text-button" onClick={() => { setShowWizard(false); setEditingClass(null); }}>← Back to dashboard</button>
             <ClassSetupWizard
               token={token}
               existingCount={classes.length}
-              onComplete={() => { setShowWizard(false); refreshDashboard(rangeDays); }}
+              editingClass={editingClass}
+              onComplete={handleWizardComplete}
             />
           </div>
         ) : (
@@ -396,6 +412,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                       <span>{course.calendarYear}</span>
                     </div>
                     <div className="workspace-course-footer">
+                      <button type="button" aria-label={`Edit ${course.courseName}`} onClick={() => showCourseEditor(course)}><Pencil size={15} />Edit</button>
                       <button type="button" onClick={() => openCourseInsights(course)}>View insights <ArrowRight size={18} /></button>
                       <button type="button" onClick={() => handleStartSession(course)}>Start class <ArrowRight size={18} /></button>
                     </div>
