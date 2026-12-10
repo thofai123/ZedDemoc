@@ -65,7 +65,7 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
   if (existing && !force) return existing;
 
   const started = new Date(session.startedAt);
-  const dayName = started.toLocaleDateString('en-US', { weekday: 'Long', timeZone: 'Africa/Lusaka' }).replace(/[^a-zA-Z]/g, '') ||
+  const dayName = started.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'Africa/Lusaka' }).replace(/[^a-zA-Z]/g, '') ||
                   started.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Africa/Lusaka' });
   const dateStr = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Lusaka',
