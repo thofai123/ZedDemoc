@@ -24,9 +24,11 @@ const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
 const OFFLINE_MARKS_STORAGE_KEY = 'zeddemoc_pending_manual_marks';
 
 function zambiaDateKey(value = new Date()) {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
   const values = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Lusaka', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(value).map((part) => [part.type, part.value]));
+  }).formatToParts(d).map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
 }
 
