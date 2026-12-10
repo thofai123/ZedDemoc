@@ -18,6 +18,7 @@ const sessionRoutes = require('./routes/sessions');
 const studentRoutes = require('./routes/students');
 const aiRoutes = require('./routes/ai');
 const notificationRoutes = require('./routes/notifications');
+const settingsRoutes = require('./routes/settings');
 
 const app = express();
 app.use(cors());
@@ -72,6 +73,7 @@ app.use('/api/sessions', sessionRoutes);
 app.use('/api/students', studentRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/settings', settingsRoutes);
 
 // Background Cron Job: Runs every minute
 cron.schedule('* * * * *', async () => {

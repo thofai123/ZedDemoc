@@ -6,6 +6,7 @@ const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const { archiveSessionToZip, summarizeAttendanceRecords } = require('../utils/helpers');
 const { finalizeSessionRecords } = require('../utils/finalize');
+const { DEFAULT_RADIUS, normalizeRadius } = require('../utils/geofence');
 
 const router = express.Router();
 
@@ -186,6 +187,13 @@ router.post('/start', authenticateLecturer, async (req, res) => {
       });
     }
 
+    // The radius is fixed per session from the lecturer's current setting.
+    const lecturerSettings = await prisma.lecturer.findUnique({
+      where: { id: req.lecturer.id },
+      select: { geofenceRadiusMeters: true },
+    });
+    const radiusMeters = normalizeRadius(lecturerSettings?.geofenceRadiusMeters) ?? DEFAULT_RADIUS;
+
     const sessionToken = crypto.randomBytes(16).toString('hex');
     const cleanOrigin =
       clientOrigin && !clientOrigin.includes('localhost')
@@ -205,7 +213,7 @@ router.post('/start', authenticateLecturer, async (req, res) => {
         fallbackUrl,
         centerLat: Number(centerLat),
         centerLng: Number(centerLng),
-        radiusMeters: 100,
+        radiusMeters,
         startedAt,
         expiresAt,
         isActive: true,

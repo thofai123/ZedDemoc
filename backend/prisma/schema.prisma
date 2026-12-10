@@ -17,6 +17,7 @@ model Lecturer {
   fullName     String
   email        String           @unique // Enforced in API: @gmail.com, @outlook.com, @yahoo.com only
   passwordHash String
+  geofenceRadiusMeters Int      @default(100) // Lecturer setting: 50, 100, 150 or 200
   createdAt    DateTime         @default(now())
   classes      Class[]          // Enforced max 5 classes per lecturer
   archives     SessionArchive[]

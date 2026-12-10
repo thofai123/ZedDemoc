@@ -4,10 +4,11 @@ import {
   Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
   CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
   LayoutDashboard, LogOut, Menu, Play, Plus, QrCode, Search, Share2,
-  Pencil, ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
+  Pencil, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
 } from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
+import LecturerSettings from './LecturerSettings';
 import { disableLecturerNotifications, enableLecturerNotifications } from '../notifications/push';
 
 const navItems = [
@@ -16,6 +17,7 @@ const navItems = [
   { id: 'live-classroom', label: 'Live session', icon: Users },
   { id: 'recent-sessions', label: 'Session archives', icon: Archive },
   { id: 'attendance-overview', label: 'Attendance insights', icon: ChartNoAxesCombined },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
@@ -88,6 +90,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [activeSection, setActiveSection] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [geofenceRadius, setGeofenceRadius] = useState(100);
   const [editingClass, setEditingClass] = useState(null);
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -316,16 +320,33 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   function visitSection(id) {
     setActiveSection(id);
     setMenuOpen(false);
-    if (id === 'overview') {
+    if (id === 'settings') {
+      setShowSettings(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
     }
+    const wasInSettings = showSettings;
+    setShowSettings(false);
+    const scrollToTarget = () => {
+      if (id === 'overview') window.scrollTo({ top: 0, behavior: 'smooth' });
+      else document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    // The dashboard sections must be on screen again before we can scroll to them.
+    if (wasInSettings) setTimeout(scrollToTarget, 60);
+    else scrollToTarget();
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest('/settings', {}, token)
+      .then((data) => { if (!cancelled) setGeofenceRadius(data.geofenceRadiusMeters); })
+      .catch(() => { /* keep the 100m default if settings can't load */ });
+    return () => { cancelled = true; };
+  }, [token]);
 
   function handleStartSession(course) {
     setError('');
-    setStatusMsg('Getting classroom location for the 100m attendance boundary…');
+    setStatusMsg(`Getting classroom location for the ${geofenceRadius}m attendance boundary…`);
     if (!navigator.geolocation) {
       setError('Location services are not available in this browser.');
       setStatusMsg('');
@@ -545,6 +566,21 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     }
   }
 
+  async function handleDisableNotifications() {
+    setPushLoading(true);
+    setPushMessage('');
+    setPushError('');
+    try {
+      await disableLecturerNotifications(token, lecturer.id);
+      setPushEnabled(false);
+      setPushMessage('Notifications are off for this device.');
+    } catch (pushSetupError) {
+      setPushError(pushSetupError.message);
+    } finally {
+      setPushLoading(false);
+    }
+  }
+
   async function handleDashboardLogout() {
     try {
       await disableLecturerNotifications(token, lecturer.id);
@@ -693,6 +729,21 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
               onComplete={handleWizardComplete}
             />
           </div>
+        ) : showSettings ? (
+          <LecturerSettings
+            token={token}
+            lecturer={lecturer}
+            savedRadius={geofenceRadius}
+            onRadiusSaved={setGeofenceRadius}
+            activeSession={activeSession}
+            pushEnabled={pushEnabled}
+            pushLoading={pushLoading}
+            pushMessage={pushMessage}
+            pushError={pushError}
+            onEnablePush={handleEnableNotifications}
+            onDisablePush={handleDisableNotifications}
+            onLogout={handleDashboardLogout}
+          />
         ) : (
           <>
             <section className="workspace-hero">
@@ -788,7 +839,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                 <div className="workspace-session-active">
                   <div className="workspace-session-top">
                     <div>
-                      <span className="workspace-live-badge"><i />LIVE · 100M GEOFENCE ACTIVE</span>
+                      <span className="workspace-live-badge"><i />LIVE · {activeSession.radiusMeters ?? geofenceRadius}M GEOFENCE ACTIVE</span>
                       <h3>{activeSession.class.courseName} — {activeSession.class.className}</h3>
                       <p><Clock3 size={18} />QR expires in <strong>{formatCountdown(remainingSeconds)}</strong></p>
                     </div>
@@ -838,7 +889,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                   <h3>Your classroom is ready</h3>
                   <p>Choose a course to create a session QR code and start recording attendance.</p>
                   <button type="button" className="workspace-primary-button workspace-start-button" onClick={() => classes.length ? setShowSessionPicker(true) : setShowWizard(true)}><Play size={18} />Start a class</button>
-                  <div className="workspace-session-rules"><span><Clock3 size={17} />120-minute sessions</span><i>·</i><span><ShieldCheck size={17} />100m range</span></div>
+                  <div className="workspace-session-rules"><span><Clock3 size={17} />120-minute sessions</span><i>·</i><span><ShieldCheck size={17} />{geofenceRadius}m range</span></div>
                 </div>
               )}
             </section>
@@ -1074,7 +1125,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       )}
       {showSessionPicker && (
         <Modal title="Choose a course to start" onClose={() => setShowSessionPicker(false)}>
-          <p className="workspace-modal-copy">Your current location will become the centre of the 100m attendance boundary.</p>
+          <p className="workspace-modal-copy">Your current location will become the centre of the {geofenceRadius}m attendance boundary. <button type="button" className="workspace-text-button" onClick={() => { setShowSessionPicker(false); visitSection('settings'); }}>Change range</button></p>
           <div className="workspace-picker-list">{classes.map((course) => (
             <button type="button" key={course.id} onClick={() => handleStartSession(course)}>
               <span><BookOpen size={20} /></span><strong>{course.courseName}</strong><small>{course.className} · Year {course.yearOfStudy}</small><ArrowRight size={18} />
@@ -1086,7 +1137,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       {showQrModal && activeSession && (
         <Modal title="Share session QR code" onClose={() => setShowQrModal(false)}>
           <div className="workspace-qr-content">
-            <span className="workspace-live-badge"><i />100M CLASSROOM RANGE</span>
+            <span className="workspace-live-badge"><i />{activeSession.radiusMeters ?? geofenceRadius}M CLASSROOM RANGE</span>
             <h3>{activeSession.class.courseName}</h3>
             <p>{activeSession.class.className} · Expires in <strong>{formatCountdown(remainingSeconds)}</strong></p>
             <img src={activeSession.qrCodeData} alt="QR code for the active ZEDCLASS attendance session" />
@@ -1111,7 +1162,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
         <Modal title="ZEDCLASS attendance help" onClose={() => setShowHelp(false)}>
           <ul className="workspace-help-list">
             <li>Start a class to create a unique session QR code.</li>
-            <li>Students must allow location access and remain within 100m of the classroom.</li>
+            <li>Students must allow location access and remain within your chosen attendance range (set in Settings, 100m by default) of the classroom.</li>
             <li>Sessions expire after 120 minutes. You can cancel or end and archive them at any time.</li>
             <li>Use Attendance Intelligence to query your recorded attendance data.</li>
           </ul>

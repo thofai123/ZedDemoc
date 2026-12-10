@@ -52,6 +52,7 @@ export default function StudentPortal({ sessionToken }) {
   const [backgroundTrackingState, setBackgroundTrackingState] = useState('idle');
   const [backgroundTrackingMessage, setBackgroundTrackingMessage] = useState('');
   const [liveMetrics, setLiveMetrics] = useState({ distanceMeters: 0, totalMinutesInRange: checkedInRecord?.totalMinutesInRange || 0, randomChecksPassed: checkedInRecord?.randomChecksPassed || 0, withinRange: true });
+  const radiusLabel = liveMetrics.radiusMeters ?? checkedInRecord?.radiusMeters ?? sessionInfo?.radiusMeters ?? 100;
   const [queuedCount, setQueuedCount] = useState(() => {
     const q = localStorage.getItem(queueStorageKey);
     return q ? JSON.parse(q).length : 0;
@@ -211,7 +212,7 @@ export default function StudentPortal({ sessionToken }) {
 
       if (res.status === 'ABSENT') {
         localStorage.removeItem(activeStorageKey);
-        setGateError('Attendance Cancelled: Continuous tracking detected you left the 100m classroom vicinity for more than 15 minutes.');
+        setGateError(`Attendance Cancelled: Continuous tracking detected you left the ${radiusLabel}m classroom vicinity for more than 15 minutes.`);
       } else if (res.status === 'ATTENDED') {
         localStorage.removeItem(activeStorageKey);
         setCheckedOutMessage(`Attendance completed (${res.totalMinutesInRange} real minutes verified). You have been logged out.`);
@@ -250,7 +251,7 @@ export default function StudentPortal({ sessionToken }) {
         }));
         if (syncRes.latest.status === 'ABSENT') {
           localStorage.removeItem(activeStorageKey);
-          setGateError('Attendance Cancelled: Offline tracking logs showed you were outside the 100m range for over 15 minutes.');
+          setGateError(`Attendance Cancelled: Offline tracking logs showed you were outside the ${radiusLabel}m range for over 15 minutes.`);
         } else if (syncRes.latest.status === 'ATTENDED') {
           localStorage.removeItem(activeStorageKey);
           setCheckedOutMessage(`Attendance completed (${syncRes.latest.totalMinutesInRange} verified minutes, ${syncRes.latest.randomChecksPassed}/2 scheduled checks). You have been logged out.`);
@@ -477,7 +478,7 @@ export default function StudentPortal({ sessionToken }) {
     return (
       <div className="glass-card" style={{ maxWidth: '460px', margin: '60px auto', padding: '30px', textAlign: 'center' }}>
         <MapPin size={32} color="#0284c7" style={{ marginBottom: '10px' }} />
-        <h2 style={{ margin: '0 0 8px', color: '#0c4a6e' }}>Verifying 100m Classroom Proximity...</h2>
+        <h2 style={{ margin: '0 0 8px', color: '#0c4a6e' }}>Verifying Classroom Proximity...</h2>
         <p style={{ margin: 0, color: '#475569' }}>Please allow location permission when prompted.</p>
       </div>
     );
@@ -560,7 +561,7 @@ export default function StudentPortal({ sessionToken }) {
         </div>
 
         <div style={{ background: '#f8fafc', border: '1px solid #bae6fd', padding: '10px', borderRadius: '10px', fontSize: '0.84rem', color: '#334155', marginBottom: '16px' }}>
-          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Location checks: <strong>{randomChecksPassed}/2</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / 100m max
+          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Location checks: <strong>{randomChecksPassed}/2</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / {radiusLabel}m max
           {queuedCount > 0 && (
             <div style={{ color: '#b45309', marginTop: '4px', fontWeight: 600 }}>
               {queuedCount} offline GPS ping(s) queued — will auto-sync immediately upon reconnection.
@@ -594,7 +595,7 @@ export default function StudentPortal({ sessionToken }) {
 
   return (
     <div className="glass-card" style={{ maxWidth: '460px', margin: '40px auto', padding: '28px' }}>
-      <span className="badge badge-attended">Within Range ({sessionInfo.distanceMeters}m / 100m max)</span>
+      <span className="badge badge-attended">Within Range ({sessionInfo.distanceMeters}m / {sessionInfo.radiusMeters ?? radiusLabel}m max)</span>
       <h2 style={{ margin: '10px 0 4px', color: '#0c4a6e' }}>{sessionInfo.courseName} ({sessionInfo.className})</h2>
       <p style={{ margin: '0 0 18px', color: '#475569', fontSize: '0.88rem' }}>Session Timer: <strong>{formatCountdown(sessionRemainingSeconds)}</strong></p>
       {!isAndroidApp && /Android/i.test(navigator.userAgent) && (

@@ -111,7 +111,7 @@ async function validateStudentSessionLocation(body, res) {
 
   const distance = getDistanceMeters(session.centerLat, session.centerLng, Number(lat), Number(lng));
   if (distance > session.radiusMeters) {
-    res.status(403).json({ error: 'PIN recovery and registration are available only within the 100m classroom range.' });
+    res.status(403).json({ error: `PIN recovery and registration are available only within the ${session.radiusMeters}m classroom range.` });
     return null;
   }
   return session;
@@ -392,6 +392,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
     sessionActive: record.session.isActive && serverNow <= new Date(record.session.expiresAt),
     distanceMeters: Math.round(distance),
     withinRange: isWithinRange,
+    radiusMeters: record.session.radiusMeters,
     totalMinutesInRange,
     minutesOutOfRange,
     randomChecksPassed,
@@ -421,7 +422,7 @@ router.get('/session/:sessionToken', async (req, res) => {
     const distance = getDistanceMeters(session.centerLat, session.centerLng, Number(lat), Number(lng));
     if (distance > session.radiusMeters) {
       return res.status(403).json({
-        error: `Out of bounds (${Math.round(distance)}m away). Must be within 100m.`,
+        error: `Out of bounds (${Math.round(distance)}m away). Must be within ${session.radiusMeters}m.`,
         distanceMeters: Math.round(distance),
       });
     }
@@ -432,6 +433,7 @@ router.get('/session/:sessionToken', async (req, res) => {
       courseName: session.class.courseName,
       yearOfStudy: session.class.yearOfStudy,
       distanceMeters: Math.round(distance),
+      radiusMeters: session.radiusMeters,
       remainingSeconds: Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000)),
       expiresAt: session.expiresAt,
     });
@@ -463,7 +465,7 @@ router.post('/checkin', async (req, res) => {
     const distance = getDistanceMeters(session.centerLat, session.centerLng, Number(lat), Number(lng));
     if (distance > session.radiusMeters) {
       return res.status(403).json({
-        error: `Access denied: You are ${Math.round(distance)}m away (must be within 100m).`,
+        error: `Access denied: You are ${Math.round(distance)}m away (must be within ${session.radiusMeters}m).`,
       });
     }
 
@@ -520,7 +522,7 @@ router.post('/checkin', async (req, res) => {
 
     if (existingRecord?.status === 'ABSENT') {
       return res.status(403).json({
-        error: 'Your attendance for this session was cancelled after leaving the 100m range for over 15 minutes. Contact your lecturer.',
+        error: `Your attendance for this session was cancelled after leaving the ${session.radiusMeters}m range for over 15 minutes. Contact your lecturer.`,
       });
     }
 
@@ -583,6 +585,7 @@ router.post('/checkin', async (req, res) => {
       totalMinutesInRange: record.totalMinutesInRange,
       randomChecksPassed: record.randomChecksPassed || 0,
       nextRandomCheckAt: record.nextRandomCheckAt,
+      radiusMeters: session.radiusMeters,
       remainingSeconds: Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000)),
       expiresAt: session.expiresAt,
     });
@@ -653,12 +656,12 @@ router.post('/checkout', async (req, res) => {
     });
     if (!record) return res.status(404).json({ error: 'Attendance record not found.' });
     if (record.status === 'ABSENT') {
-      return res.status(403).json({ error: 'Attendance cancelled: left 100m radius for over 15 minutes.' });
+      return res.status(403).json({ error: `Attendance cancelled: left ${record.session.radiusMeters}m radius for over 15 minutes.` });
     }
 
     const distance = getDistanceMeters(record.session.centerLat, record.session.centerLng, Number(lat), Number(lng));
     if (distance > record.session.radiusMeters) {
-      return res.status(403).json({ error: 'You must be within 100m of the lecturer to confirm attendance.' });
+      return res.status(403).json({ error: `You must be within ${record.session.radiusMeters}m of the lecturer to confirm attendance.` });
     }
 
     if ((record.randomChecksPassed || 0) < 2) {

@@ -853,3 +853,28 @@ button:disabled {
 @media (max-width: 600px) {
   .workspace-realtime-status { gap: 6px; font-size: 11px; }
 }
+/* ---- Lecturer settings ---- */
+.workspace-settings { display: grid; gap: 18px; max-width: 760px; }
+.workspace-settings-card { padding: 22px; border: 1px solid #e0e7f1; border-radius: 18px; background: white; box-shadow: 0 8px 24px rgba(22, 43, 77, .035); }
+.workspace-settings-card > header { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 16px; }
+.workspace-settings-card h2 { margin: 0 0 4px; font-size: 19px; }
+.workspace-settings-card header p { margin: 0; color: #657994; line-height: 1.5; font-size: 14px; }
+.workspace-settings-icon { display: grid; flex: none; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: #2863e8; background: #edf3ff; }
+.workspace-radius-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.workspace-radius-option { position: relative; display: grid; gap: 4px; padding: 14px 12px; border: 2px solid #dbe6f3; border-radius: 14px; color: #172b4d; background: white; text-align: left; }
+.workspace-radius-option strong { font-size: 20px; }
+.workspace-radius-option span { color: #657994; font-size: 12.5px; line-height: 1.35; }
+.workspace-radius-option:hover { border-color: #9db9f5; }
+.workspace-radius-option.is-selected { border-color: #2d63e8; background: #f3f7ff; }
+.workspace-radius-check { position: absolute; top: 10px; right: 10px; color: #2d63e8; }
+.workspace-settings-note { margin: 12px 0 0; color: #657994; font-size: 13px; line-height: 1.5; }
+.workspace-settings-status { margin: 0 0 12px; color: #425a7a; }
+.workspace-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 16px; }
+.workspace-settings-save { min-height: 46px; padding: 0 20px; font-size: 15px; }
+.workspace-settings-msg { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
+.workspace-settings-msg.is-ok { color: #13816e; background: #eaf8f3; }
+.workspace-settings-msg.is-error { color: #a12835; background: #fff0f1; }
+.workspace-settings-rules { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; color: #425a7a; font-size: 14.5px; }
+.workspace-settings-rules li { display: flex; gap: 10px; align-items: flex-start; }
+.workspace-settings-rules svg { flex: none; margin-top: 2px; color: #2863e8; }
+@media (max-width: 640px) { .workspace-radius-grid { grid-template-columns: repeat(2, 1fr); } }

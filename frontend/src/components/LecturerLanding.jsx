@@ -98,7 +98,7 @@ export default function LecturerLanding({
 
           <div className="landing-benefits">
             <span><QrCode size={19} /> QR class check-in</span>
-            <span><MapPin size={19} /> 100m attendance range</span>
+            <span><MapPin size={19} /> Adjustable attendance range</span>
             <span><Sparkles size={19} /> Clear attendance insights</span>
           </div>
         </section>
