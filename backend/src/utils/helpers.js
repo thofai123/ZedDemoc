@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const archiver = require('archiver');
+const { ZipArchive } = require('archiver'); // archiver v8 API
 const prisma = require('../config/db');
 
 // Haversine formula: exact distance in meters between two GPS coordinates
@@ -104,7 +104,7 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
 
   await new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputFilePath);
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
 
     output.on('close', resolve);
     output.on('error', reject);

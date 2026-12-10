@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
-const archiver = require('archiver');
+const { ZipArchive } = require('archiver'); // archiver v8 API
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const { archiveSessionToZip, summarizeAttendanceRecords } = require('../utils/helpers');
@@ -373,7 +373,7 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${archive.fileName}"`);
 
-    const zip = archiver('zip', { zlib: { level: 9 } });
+    const zip = new ZipArchive({ zlib: { level: 9 } });
     zip.on('error', (err) => res.status(500).end(err.message));
     zip.pipe(res);
     zip.append(csvContent, { name: archive.fileName.replace(/\.zip$/i, '.csv') });
