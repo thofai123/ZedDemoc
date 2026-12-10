@@ -101,6 +101,22 @@ export default function App() {
     }
   }
 
+  // The browser (Chrome/Google Password Manager) stores the password, never ZEDCLASS.
+  // The user decides whether to save it; unsupported browsers use their own form prompt.
+  async function offerToSaveCredential(loginEmail, loginPassword, displayName) {
+    if (!window.PasswordCredential || !navigator.credentials?.store) return;
+    try {
+      const cred = new window.PasswordCredential({
+        id: loginEmail.trim().toLowerCase(),
+        password: loginPassword,
+        name: displayName || loginEmail,
+      });
+      await navigator.credentials.store(cred);
+    } catch {
+      // Saving is optional and must never block signing in.
+    }
+  }
+
   async function handleLecturerAuth(e) {
     e.preventDefault();
     setError('');
@@ -127,6 +143,8 @@ export default function App() {
           method: 'POST',
           body: JSON.stringify({ email, otpCode, newPassword: password }),
         });
+        // Update the browser's saved password so it doesn't keep offering the old one.
+        await offerToSaveCredential(email, password);
         setInfoMsg(res.message);
         setAuthMode('login');
         setOtpCode('');
@@ -145,19 +163,8 @@ export default function App() {
         body: JSON.stringify(payload),
       });
 
-      // Trigger browser / Google Credential Management API save prompt if supported
-      if (window.PasswordCredential) {
-        try {
-          const cred = new window.PasswordCredential({
-            id: email.trim().toLowerCase(),
-            password,
-            name: data.lecturer.fullName,
-          });
-          await navigator.credentials.store(cred);
-        } catch {
-          // Standard form submission also triggers native browser password save prompt
-        }
-      }
+      // Ask the browser / Google Password Manager to offer saving these credentials.
+      await offerToSaveCredential(email, password, data.lecturer.fullName);
 
       localStorage.setItem('zeddemoc_token', data.token);
       localStorage.setItem('zeddemoc_lecturer', JSON.stringify(data.lecturer));

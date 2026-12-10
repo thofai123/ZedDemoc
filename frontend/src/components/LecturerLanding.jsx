@@ -119,7 +119,7 @@ export default function LecturerLanding({
             {error && <div className="landing-form-alert landing-form-error" role="alert">{error}</div>}
             {infoMsg && <div className="landing-form-alert landing-form-success" role="status">{infoMsg}</div>}
 
-            <form className="landing-form" onSubmit={onSubmit} autoComplete="on">
+            <form key={authMode} className="landing-form" name={`lecturer-${authMode}`} onSubmit={onSubmit} autoComplete="on">
               {isRegister && (
                 <label className="landing-field">
                   <span>Full name</span>
@@ -130,7 +130,7 @@ export default function LecturerLanding({
               <label className="landing-field">
                 <span>Email address</span>
                 <div className="landing-email-row">
-                  <input name="username" type="email" autoComplete="username email" placeholder="you@gmail.com" value={email} onChange={(event) => setEmail(event.target.value)} required />
+                  <input name="username" type="email" autoComplete="username" placeholder="you@gmail.com" value={email} onChange={(event) => setEmail(event.target.value)} required />
                   {(isRegister || isForgot) && (
                     <button type="button" className="landing-send-code" onClick={onSendOtp} disabled={sendingOtp}>
                       <MailCheck size={16} />
