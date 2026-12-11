@@ -7,4 +7,16 @@ function normalizeRadius(value) {
   return ALLOWED_RADII.includes(radius) ? radius : null;
 }
 
-module.exports = { ALLOWED_RADII, DEFAULT_RADIUS, normalizeRadius };
+// Allowed class session lengths (minutes). 120 is the default.
+const ALLOWED_DURATIONS = [60, 120, 180];
+const DEFAULT_DURATION = 120;
+
+function normalizeDuration(value) {
+  const minutes = Number(value);
+  return ALLOWED_DURATIONS.includes(minutes) ? minutes : null;
+}
+
+module.exports = {
+  ALLOWED_RADII, DEFAULT_RADIUS, normalizeRadius,
+  ALLOWED_DURATIONS, DEFAULT_DURATION, normalizeDuration,
+};

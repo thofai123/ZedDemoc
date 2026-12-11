@@ -80,7 +80,7 @@ cron.schedule('* * * * *', async () => {
   try {
     const now = new Date();
 
-    // 1. Auto-close expired sessions (120-min limit), finalize student records, and archive
+    // 1. Auto-close expired sessions (lecturer-set 60/120/180-min limit), finalize student records, and archive
     const expiredSessions = await prisma.attendanceSession.findMany({
       where: { isActive: true, expiresAt: { lte: now } },
     });

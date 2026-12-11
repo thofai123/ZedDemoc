@@ -273,7 +273,7 @@ export default function StudentPortal({ sessionToken }) {
         setSessionRemainingSeconds(rem);
         if (rem === 0) {
           localStorage.removeItem(activeStorageKey);
-          setCheckedOutMessage('The 120-minute class window has ended. You have been automatically logged out.');
+          setCheckedOutMessage('The class window has ended. You have been automatically logged out.');
         }
       }
     }

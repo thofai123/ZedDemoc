@@ -877,4 +877,5 @@ button:disabled {
 .workspace-settings-rules { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; color: #425a7a; font-size: 14.5px; }
 .workspace-settings-rules li { display: flex; gap: 10px; align-items: flex-start; }
 .workspace-settings-rules svg { flex: none; margin-top: 2px; color: #2863e8; }
-@media (max-width: 640px) { .workspace-radius-grid { grid-template-columns: repeat(2, 1fr); } }
+.workspace-duration-grid { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 640px) { .workspace-radius-grid { grid-template-columns: repeat(2, 1fr); } .workspace-duration-grid { grid-template-columns: 1fr; } }

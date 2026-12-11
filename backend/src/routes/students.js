@@ -416,7 +416,7 @@ router.get('/session/:sessionToken', async (req, res) => {
 
     const now = new Date();
     if (now > new Date(session.expiresAt)) {
-      return res.status(410).json({ error: 'This QR code has expired (120-minute limit reached).' });
+      return res.status(410).json({ error: 'This QR code has expired (class time limit reached).' });
     }
 
     const distance = getDistanceMeters(session.centerLat, session.centerLng, Number(lat), Number(lng));

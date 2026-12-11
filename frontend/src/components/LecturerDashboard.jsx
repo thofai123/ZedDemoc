@@ -94,6 +94,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [showWizard, setShowWizard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [geofenceRadius, setGeofenceRadius] = useState(100);
+  const [sessionDuration, setSessionDuration] = useState(120);
   const [editingClass, setEditingClass] = useState(null);
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -341,8 +342,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   useEffect(() => {
     let cancelled = false;
     apiRequest('/settings', {}, token)
-      .then((data) => { if (!cancelled) setGeofenceRadius(data.geofenceRadiusMeters); })
-      .catch(() => { /* keep the 100m default if settings can't load */ });
+      .then((data) => {
+        if (cancelled) return;
+        setGeofenceRadius(data.geofenceRadiusMeters);
+        if (data.sessionDurationMinutes) setSessionDuration(data.sessionDurationMinutes);
+      })
+      .catch(() => { /* keep the 100m / 120-minute defaults if settings can't load */ });
     return () => { cancelled = true; };
   }, [token]);
 
@@ -369,7 +374,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
           }, token);
           setActiveSession(data.session);
           setLiveRecords([]);
-          setRemainingSeconds(120 * 60);
+          setRemainingSeconds(Math.max(0, Math.floor((new Date(data.session.expiresAt).getTime() - Date.now()) / 1000)) || sessionDuration * 60);
           localStorage.setItem('zeddemoc_active_session', JSON.stringify(data.session));
           setShowSessionPicker(false);
           setShowQrModal(true);
@@ -737,6 +742,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             lecturer={lecturer}
             savedRadius={geofenceRadius}
             onRadiusSaved={setGeofenceRadius}
+            savedDuration={sessionDuration}
+            onDurationSaved={setSessionDuration}
             activeSession={activeSession}
             pushEnabled={pushEnabled}
             pushLoading={pushLoading}
@@ -891,7 +898,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                   <h3>Your classroom is ready</h3>
                   <p>Choose a course to create a session QR code and start recording attendance.</p>
                   <button type="button" className="workspace-primary-button workspace-start-button" onClick={() => classes.length ? setShowSessionPicker(true) : setShowWizard(true)}><Play size={18} />Start a class</button>
-                  <div className="workspace-session-rules"><span><Clock3 size={17} />120-minute sessions</span><i>·</i><span><ShieldCheck size={17} />{geofenceRadius}m range</span></div>
+                  <div className="workspace-session-rules"><span><Clock3 size={17} />{sessionDuration}-minute sessions</span><i>·</i><span><ShieldCheck size={17} />{geofenceRadius}m range</span></div>
                 </div>
               )}
             </section>
@@ -1165,7 +1172,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
           <ul className="workspace-help-list">
             <li>Start a class to create a unique session QR code.</li>
             <li>Students must allow location access and remain within your chosen attendance range (set in Settings, 100m by default) of the classroom.</li>
-            <li>Sessions expire after 120 minutes. You can cancel or end and archive them at any time.</li>
+            <li>Sessions expire after {sessionDuration} minutes (60, 120 or 180, set in Settings). You can cancel or end and archive them at any time.</li>
             <li>Use Attendance Intelligence to query your recorded attendance data.</li>
           </ul>
         </Modal>

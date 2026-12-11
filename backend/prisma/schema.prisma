@@ -18,6 +18,7 @@ model Lecturer {
   email        String           @unique // Enforced in API: @gmail.com, @outlook.com, @yahoo.com only
   passwordHash String
   geofenceRadiusMeters Int      @default(100) // Lecturer setting: 50, 100, 150 or 200
+  sessionDurationMinutes Int    @default(120) // Lecturer setting: 60, 120 or 180
   createdAt    DateTime         @default(now())
   classes      Class[]          // Enforced max 5 classes per lecturer
   archives     SessionArchive[]
@@ -58,7 +59,7 @@ model AttendanceSession {
   centerLng     Float              // Lecturer's broadcast longitude
   radiusMeters  Int                @default(100)
   startedAt     DateTime           @default(now())
-  expiresAt     DateTime           // startedAt + 120 minutes
+  expiresAt     DateTime           // startedAt + lecturer session duration (60/120/180 min)
   isActive      Boolean            @default(true)
   isOfflineSync Boolean            @default(false)
   records       AttendanceRecord[]

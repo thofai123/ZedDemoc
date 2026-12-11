@@ -6,7 +6,7 @@ const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const { archiveSessionToZip, summarizeAttendanceRecords } = require('../utils/helpers');
 const { finalizeSessionRecords } = require('../utils/finalize');
-const { DEFAULT_RADIUS, normalizeRadius } = require('../utils/geofence');
+const { DEFAULT_RADIUS, normalizeRadius, DEFAULT_DURATION, normalizeDuration } = require('../utils/geofence');
 
 const router = express.Router();
 
@@ -187,12 +187,13 @@ router.post('/start', authenticateLecturer, async (req, res) => {
       });
     }
 
-    // The radius is fixed per session from the lecturer's current setting.
+    // Radius and duration are fixed per session from the lecturer's current settings.
     const lecturerSettings = await prisma.lecturer.findUnique({
       where: { id: req.lecturer.id },
-      select: { geofenceRadiusMeters: true },
+      select: { geofenceRadiusMeters: true, sessionDurationMinutes: true },
     });
     const radiusMeters = normalizeRadius(lecturerSettings?.geofenceRadiusMeters) ?? DEFAULT_RADIUS;
+    const durationMinutes = normalizeDuration(lecturerSettings?.sessionDurationMinutes) ?? DEFAULT_DURATION;
 
     const sessionToken = crypto.randomBytes(16).toString('hex');
     const cleanOrigin =
@@ -203,7 +204,7 @@ router.post('/start', authenticateLecturer, async (req, res) => {
     const qrCodeData = await QRCode.toDataURL(fallbackUrl, { width: 320, margin: 2 });
 
     const startedAt = now;
-    const expiresAt = new Date(startedAt.getTime() + 120 * 60 * 1000);
+    const expiresAt = new Date(startedAt.getTime() + durationMinutes * 60 * 1000);
 
     const session = await prisma.attendanceSession.create({
       data: {
