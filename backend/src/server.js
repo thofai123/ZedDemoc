@@ -21,8 +21,22 @@ const notificationRoutes = require('./routes/notifications');
 const settingsRoutes = require('./routes/settings');
 
 const app = express();
+// Railway sits behind one proxy; this makes req.ip the real client address for rate limiting.
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    // Attendance needs the location; everything else sensitive stays off.
+    'Permissions-Policy': 'geolocation=(self), camera=(self), microphone=(), payment=()',
+  });
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 const httpServer = http.createServer(app);
 const io = new Server(httpServer, {

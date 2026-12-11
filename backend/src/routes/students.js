@@ -23,6 +23,7 @@ function isValidCoordinatePair(lat, lng) {
     latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
 }
 
+const { emailCodeLimiter, studentAttemptLimiter } = require('../middleware/rateLimit');
 const router = express.Router();
 
 function cleanEmail(value) {
@@ -117,7 +118,7 @@ async function validateStudentSessionLocation(body, res) {
   return session;
 }
 
-router.post('/send-otp', async (req, res) => {
+router.post('/send-otp', emailCodeLimiter, async (req, res) => {
   try {
     const session = await validateStudentSessionLocation(req.body, res);
     if (!session) return;
@@ -160,7 +161,7 @@ router.post('/send-otp', async (req, res) => {
   }
 });
 
-router.post('/recovery/send-code', async (req, res) => {
+router.post('/recovery/send-code', emailCodeLimiter, async (req, res) => {
   const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
   if (!identifier) return res.status(400).json({ error: 'Enter your Student ID or recovery email.' });
 
@@ -186,7 +187,7 @@ router.post('/recovery/send-code', async (req, res) => {
   }
 });
 
-router.post('/recovery/reset-pin', async (req, res) => {
+router.post('/recovery/reset-pin', studentAttemptLimiter, async (req, res) => {
   try {
     const session = await validateStudentSessionLocation(req.body, res);
     if (!session) return;
@@ -219,7 +220,7 @@ router.post('/recovery/reset-pin', async (req, res) => {
   }
 });
 
-router.post('/recovery-email/verify', async (req, res) => {
+router.post('/recovery-email/verify', studentAttemptLimiter, async (req, res) => {
   try {
     const session = await validateStudentSessionLocation(req.body, res);
     if (!session) return;
@@ -442,7 +443,7 @@ router.get('/session/:sessionToken', async (req, res) => {
   }
 });
 
-router.post('/checkin', async (req, res) => {
+router.post('/checkin', studentAttemptLimiter, async (req, res) => {
   try {
     const { sessionToken, studentId, fullName, pin, lat, lng, isFirstTime } = req.body;
     const email = cleanEmail(req.body.email);

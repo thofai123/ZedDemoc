@@ -6,6 +6,7 @@ const { hashOtp, sendOtpEmail: dispatchOtpEmail } = require('../utils/otpEmail')
 const prisma = require('../config/db');
 const { getZambianCalendarYear } = require('../utils/helpers');
 
+const { loginLimiter, accountActionLimiter, emailCodeLimiter } = require('../middleware/rateLimit');
 const router = express.Router();
 const isAllowedLecturerEmail = (email) =>
   /^[^\s@]+@(gmail\.com|outlook\.com|yahoo\.com)$/i.test(String(email || '').trim());
@@ -16,7 +17,7 @@ function isStrongPassword(password) {
 }
 
 // POST /api/auth/send-otp
-router.post('/send-otp', async (req, res) => {
+router.post('/send-otp', emailCodeLimiter, async (req, res) => {
   try {
     const { purpose } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -85,7 +86,7 @@ router.post('/send-otp', async (req, res) => {
 });
 
 // POST /api/auth/register
-router.post('/register', async (req, res) => {
+router.post('/register', accountActionLimiter, async (req, res) => {
   try {
     const { fullName, password, otpCode } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -158,7 +159,7 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/reset-password
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', accountActionLimiter, async (req, res) => {
   try {
     const { otpCode, newPassword } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -218,7 +219,7 @@ router.post('/reset-password', async (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
   try {
     const { email: rawEmail, password } = req.body;
     const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
