@@ -1,40 +1,99 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { CalendarDays } from 'lucide-react';
+import { bucketChartDays, chartGrouping, groupingText, niceMax } from '../utils/chart.js';
 
 const RANGES = [[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last year']];
+const RANGE_TEXT = { 7: 'last 7 days', 30: 'last 30 days', 90: 'last 90 days', 365: 'last 12 months' };
 
-export default function AttendanceChart({ rangeDays, onRangeChange, totalCheckIns, chartDays, loading = false }) {
-  const chartMax = Math.max(1, ...chartDays.map((day) => day.checkIns || 0));
-  const hasActivity = chartDays.some((day) => day.checkIns > 0 || day.sessions > 0);
-  // Long ranges have too many bars to label every one; show roughly 7 labels.
-  const labelEvery = Math.max(1, Math.ceil(chartDays.length / 7));
+function plural(count, word) {
+  return count + ' ' + word + (count === 1 ? '' : 's');
+}
+
+export default function AttendanceChart({ rangeDays, onRangeChange, chartDays, loading = false }) {
+  const bars = useMemo(() => bucketChartDays(chartDays), [chartDays]);
+  const grouping = chartGrouping(chartDays.length || rangeDays);
+  const totals = bars.reduce((sum, bar) => ({
+    checkIns: sum.checkIns + bar.checkIns,
+    attended: sum.attended + bar.attended,
+    sessions: sum.sessions + bar.sessions,
+  }), { checkIns: 0, attended: 0, sessions: 0 });
+  const rate = totals.checkIns ? Math.round((totals.attended / totals.checkIns) * 100) : null;
+  const top = niceMax(Math.max(0, ...bars.map((bar) => bar.checkIns)));
+  const mid = top / 2;
+  const hasActivity = totals.checkIns > 0 || totals.sessions > 0;
+  const showValues = bars.length <= 14;
 
   return (
-    <section className="workspace-overview-panel" id="attendance-chart">
+    <section className="workspace-overview-panel attendance-chart" id="attendance-chart">
       <div className="workspace-overview-heading">
-        <div><h2>Attendance overview</h2><p>Check-ins during your teaching week</p></div>
+        <div>
+          <h2>Attendance overview</h2>
+          <p>{groupingText[grouping]}, {RANGE_TEXT[rangeDays] || 'selected period'}</p>
+        </div>
         <select value={rangeDays} onChange={(event) => onRangeChange(Number(event.target.value))} aria-label="Date range">
           {RANGES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </div>
-      <div className="workspace-chart-summary"><strong>{loading ? '–' : totalCheckIns}</strong><span>student check-ins</span><span className="workspace-legend"><i />Attendance</span></div>
+
+      <div className="attendance-chart-stats">
+        <div><strong>{loading ? '–' : totals.checkIns}</strong><span>Check-ins</span></div>
+        <div><strong>{loading ? '–' : totals.attended}</strong><span>Attended</span></div>
+        <div><strong>{loading || rate === null ? '–' : rate + '%'}</strong><span>Attendance rate</span></div>
+        <div><strong>{loading ? '–' : totals.sessions}</strong><span>Sessions</span></div>
+      </div>
+
+      <div className="attendance-chart-legend" aria-hidden="true">
+        <span><i className="is-attended" />Attended</span>
+        <span><i className="is-absent" />Absent</span>
+      </div>
+
       {loading ? (
-        <div className="workspace-chart workspace-chart-skeleton" aria-label="Loading chart">
-          {Array.from({ length: 7 }, (_, i) => <i key={i} style={{ height: `${25 + ((i * 37) % 50)}%` }} />)}
+        <div className="attendance-chart-plot is-loading" aria-label="Loading chart">
+          <div className="attendance-chart-bars" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
+            {Array.from({ length: 7 }, (_, i) => (
+              <div className="attendance-chart-col" key={i}>
+                <div className="attendance-chart-track"><i className="attendance-chart-shimmer" style={{ height: `${25 + ((i * 37) % 50)}%` }} /></div>
+                <label>&nbsp;</label>
+              </div>
+            ))}
+          </div>
         </div>
+      ) : !hasActivity ? (
+        <p className="workspace-chart-empty attendance-chart-empty"><CalendarDays size={18} />No classes in this period yet. Start a class and check-ins will appear here.</p>
       ) : (
-        <div className="workspace-chart workspace-live-chart">
-          {chartDays.map((day, index) => (
-            <div className="workspace-chart-day" key={day.date} title={`${day.date}: ${day.checkIns} check-ins · ${day.sessions} sessions`}>
-              <span style={{ height: `${Math.max(5, ((day.checkIns || 0) / chartMax) * 78)}%` }} />
-              <label>{index % labelEvery === 0 ? day.label : ''}</label>
-            </div>
-          ))}
+        <div
+          className={`attendance-chart-plot${bars.length > 7 ? ' is-crowded' : ''}`}
+          role="img"
+          aria-label={`${plural(totals.checkIns, 'check-in')} and ${totals.attended} attended in the ${RANGE_TEXT[rangeDays] || 'selected period'}`}
+        >
+          <div className="attendance-chart-grid" aria-hidden="true">
+            <span style={{ bottom: '100%' }}><b>{top}</b></span>
+            {Number.isInteger(mid) && <span style={{ bottom: '50%' }}><b>{mid}</b></span>}
+            <span style={{ bottom: '0%' }}><b>0</b></span>
+          </div>
+          <div className="attendance-chart-bars" style={{ gridTemplateColumns: `repeat(${Math.max(1, bars.length)}, 1fr)` }}>
+            {bars.map((bar, index) => (
+              <div
+                className={`attendance-chart-col${bars.length > 20 ? ' is-dense' : ''}${(bars.length - 1 - index) % 2 ? ' is-odd' : ''}`}
+                key={bar.key}
+                title={`${bar.title}: ${plural(bar.checkIns, 'check-in')}, ${bar.attended} attended, ${bar.absent} absent, ${plural(bar.sessions, 'session')}`}
+              >
+                <div className="attendance-chart-track">
+                  {bar.checkIns > 0 && (
+                    <div className="attendance-chart-stack" style={{ height: `${(bar.checkIns / top) * 100}%` }}>
+                      {showValues && <em>{bar.checkIns}</em>}
+                      {bar.absent > 0 && <i className="is-absent" style={{ flexGrow: bar.absent }} />}
+                      {bar.attended > 0 && <i className="is-attended" style={{ flexGrow: bar.attended }} />}
+                    </div>
+                  )}
+                </div>
+                <label>{bar.showLabel ? bar.label : ''}</label>
+              </div>
+            ))}
+          </div>
         </div>
       )}
-      {!loading && !hasActivity && (
-        <p className="workspace-chart-empty"><CalendarDays size={16} />No classes in this period yet. Start a class and check-ins will appear here.</p>
-      )}
+
     </section>
   );
 }

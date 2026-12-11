@@ -955,7 +955,6 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             <AttendanceChart
               rangeDays={rangeDays}
               onRangeChange={(days) => { setRangeDays(days); refreshDashboard(days); }}
-              totalCheckIns={summary.totalCheckIns || 0}
               chartDays={chartDays}
               loading={dashLoading}
             />

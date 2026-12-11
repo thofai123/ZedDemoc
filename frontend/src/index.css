@@ -1676,3 +1676,47 @@ section.student-subflow, .student-details { margin-top: 12px; }
 .workspace-chart-skeleton i { flex: 1; border-radius: 8px 8px 0 0; background: var(--bg-eef2f8); animation: workspace-shimmer 1.2s ease-in-out infinite; }
 .workspace-chart-empty { display: flex; align-items: center; justify-content: center; gap: 8px; }
 @media (prefers-reduced-motion: reduce) { .workspace-skeleton-bar, .workspace-chart-skeleton i { animation: none; } }
+
+/* Attendance overview chart */
+.attendance-chart-stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--bg-edf0f5); border-bottom: 1px solid var(--bg-edf0f5); }
+.attendance-chart-stats > div { display: flex; flex-direction: column; gap: 4px; padding: 18px 28px; }
+.attendance-chart-stats > div + div { border-left: 1px solid var(--bg-edf0f5); }
+.attendance-chart-stats strong { color: var(--fg-172d4c); font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.attendance-chart-stats span { color: var(--fg-6b7e99); font-size: 14px; }
+.attendance-chart-legend { display: flex; justify-content: flex-end; gap: 18px; padding: 16px 28px 0; color: var(--fg-6b7e99); font-size: 14px; }
+.attendance-chart-legend span { display: flex; align-items: center; gap: 7px; }
+.attendance-chart-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.attendance-chart .is-attended { background: var(--bg-2e66ed); }
+.attendance-chart .is-absent { background: var(--bg-c62f3e); opacity: .45; }
+.attendance-chart-plot { position: relative; height: 230px; margin: 14px 28px 26px 58px; }
+.attendance-chart-grid { position: absolute; inset: 0 0 26px; pointer-events: none; }
+.attendance-chart-grid span { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--bg-dfe6f0); }
+.attendance-chart-grid span:last-child { border-top-style: solid; }
+.attendance-chart-grid b { position: absolute; right: calc(100% + 10px); transform: translateY(-50%); color: var(--fg-71839d); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.attendance-chart-bars { position: relative; display: grid; height: 100%; gap: 6px; }
+.attendance-chart-col { display: grid; grid-template-rows: 1fr 26px; min-width: 0; height: 100%; }
+.attendance-chart-track { position: relative; display: flex; align-items: flex-end; justify-content: center; border-radius: 8px 8px 0 0; transition: background-color .15s ease; }
+.attendance-chart-col:hover .attendance-chart-track { background: var(--bg-eef3fa); }
+.attendance-chart-stack { position: relative; display: flex; flex-direction: column; width: min(70%, 40px); min-height: 4px; overflow: visible; }
+.attendance-chart-stack i { display: block; min-height: 2px; }
+.attendance-chart-stack i:first-of-type { border-radius: 6px 6px 0 0; }
+.attendance-chart-stack em { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); color: var(--fg-172d4c); font-size: 12px; font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
+.attendance-chart-col.is-dense .attendance-chart-stack { width: 80%; }
+.attendance-chart-col.is-dense .attendance-chart-stack i:first-of-type { border-radius: 3px 3px 0 0; }
+.attendance-chart-col label { overflow: visible; padding-top: 8px; color: var(--fg-71839d); font-size: 12px; text-align: center; white-space: nowrap; }
+.attendance-chart-shimmer { display: block; width: min(70%, 40px); border-radius: 6px 6px 0 0; background: var(--bg-eef2f8); animation: workspace-shimmer 1.2s ease-in-out infinite; }
+.attendance-chart-empty { height: 200px; margin: 14px 28px 26px; border: 1px dashed var(--bg-dfe6f0); border-radius: 14px; font-size: 16px; }
+@media (max-width: 720px) {
+  .attendance-chart-stats { grid-template-columns: repeat(2, 1fr); }
+  .attendance-chart-stats > div { padding: 14px 18px; }
+  .attendance-chart-stats > div:nth-child(3) { border-left: 0; }
+  .attendance-chart-stats > div:nth-child(n + 3) { border-top: 1px solid var(--bg-edf0f5); }
+  .attendance-chart-stats strong { font-size: 22px; }
+  .attendance-chart-legend { padding: 14px 18px 0; }
+  .attendance-chart-plot { height: 190px; margin: 12px 18px 22px 44px; }
+  .attendance-chart-bars { gap: 3px; }
+  .attendance-chart-plot.is-crowded .attendance-chart-stack em { display: none; }
+  .attendance-chart-plot.is-crowded .attendance-chart-col.is-odd label { visibility: hidden; }
+  .attendance-chart-empty { height: 160px; margin: 12px 18px 22px; padding: 0 16px; font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .attendance-chart-shimmer { animation: none; } }
