@@ -968,6 +968,10 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .workspace-ai-answer { margin-top: 16px; padding: 16px; border: 1px solid var(--bg-dcd8f8); border-radius: 13px; color: var(--fg-465b79); background: var(--bg-white-82); }
 .workspace-ai-answer > div:first-child { display: flex; justify-content: space-between; align-items: center; color: var(--fg-263c5c); }
 .workspace-ai-answer p { margin: 11px 0 14px; line-height: 1.65; white-space: pre-line; }
+.workspace-ai-notice { display: block; margin-top: 10px; color: var(--fg-71819a); font-size: 13px; line-height: 1.5; }
+.workspace-ai-points { display: grid; gap: 8px; margin: 12px 0 16px; padding: 0; list-style: none; line-height: 1.55; }
+.workspace-ai-points li { position: relative; padding-left: 18px; }
+.workspace-ai-points li::before { content: ''; position: absolute; left: 2px; top: .62em; width: 7px; height: 7px; border-radius: 50%; background: var(--bg-75a8ff); }
 .workspace-ai-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .workspace-ai-metrics span { display: grid; gap: 4px; padding: 11px; border-radius: 10px; color: var(--fg-71819a); background: var(--bg-f5f6fd); font-size: 12px; }
 .workspace-ai-metrics strong { color: var(--fg-2d4770); font-size: 21px; }

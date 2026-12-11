@@ -1,6 +1,7 @@
 const express = require('express');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
+const { computeMetrics, pickTopic, buildInsights } = require('../utils/insights');
 
 const router = express.Router();
 const requestWindows = new Map();
@@ -15,19 +16,6 @@ function allowAiRequest(lecturerId) {
   return true;
 }
 
-function summarizeMetrics(metrics) {
-  return 'Attendance summary: ' + metrics.totalSessions + ' sessions, ' +
-    metrics.totalRegisteredCheckIns + ' check-ins, ' + metrics.totalAttended + ' attended, ' +
-    metrics.totalAbsent + ' absent. Average attendance: ' + metrics.averageAttendancePerDay +
-    ' students per session. Students recorded ' + metrics.totalMinutesAttended +
-    ' total in-range minutes, averaging ' + metrics.averageMinutesAttended +
-    ' minutes per check-in. ' + metrics.totalLeftPermanentlyAfterLogin +
-    ' left the geofence for more than 15 minutes, ' + metrics.totalLeftBrieflyNotMoreThan15 +
-    ' had a brief exit, ' + metrics.totalCompleted60Minutes +
-    ' completed 60 minutes, and ' + metrics.totalLoggedOutAt50Minutes +
-    ' completed between 50 and 59 minutes.';
-}
-
 // POST /api/ai/query. The model receives aggregate metrics only, never student identifiers or GPS data.
 router.post('/query', authenticateLecturer, async (req, res) => {
   try {
@@ -36,16 +24,18 @@ router.post('/query', authenticateLecturer, async (req, res) => {
     if (!prompt || prompt.length > 1000) {
       return res.status(400).json({ error: 'Enter a question of 1–1000 characters.' });
     }
-    if (!allowAiRequest(req.lecturer.id)) {
+    if (process.env.OPENAI_API_KEY && !allowAiRequest(req.lecturer.id)) {
       return res.status(429).json({ error: 'You have reached the AI question limit. Please try again later.' });
     }
 
+    let scopeLabel = 'all courses';
     if (classId) {
       const ownedClass = await prisma.class.findFirst({
         where: { id: classId, lecturerId: req.lecturer.id },
-        select: { id: true },
+        select: { id: true, courseName: true },
       });
       if (!ownedClass) return res.status(404).json({ error: 'Course not found in your account.' });
+      scopeLabel = ownedClass.courseName;
     }
 
     const scope = {
@@ -57,49 +47,27 @@ router.post('/query', authenticateLecturer, async (req, res) => {
       },
     };
 
-    const [records, totalSessions] = await Promise.all([
+    const [records, sessions] = await Promise.all([
       prisma.attendanceRecord.findMany({
         where: scope,
         select: { status: true, totalMinutesInRange: true, minutesOutOfRange: true },
       }),
-      prisma.attendanceSession.count({
+      prisma.attendanceSession.findMany({
         where: {
           class: {
             lecturerId: req.lecturer.id,
             ...(classId ? { id: classId } : {}),
           },
         },
+        select: { isActive: true },
       }),
     ]);
 
-    const attendedRecords = records.filter((record) => record.status === 'ATTENDED');
-    const absentRecords = records.filter((record) => record.status === 'ABSENT');
-    const leftPermanentlyAfterLogin = records.filter(
-      (record) => record.status === 'ABSENT' && record.minutesOutOfRange > 15
-    );
-    const leftBrieflyUnder15Min = records.filter(
-      (record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15
-    );
-    const completedFull60Min = attendedRecords.filter((record) => record.totalMinutesInRange >= 60);
-    const loggedOutAt50Min = attendedRecords.filter(
-      (record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60
-    );
-    const totalMinutesAttended = records.reduce((sum, record) => sum + record.totalMinutesInRange, 0);
-    const metrics = {
-      totalSessions,
-      totalRegisteredCheckIns: records.length,
-      totalAttended: attendedRecords.length,
-      totalAbsent: absentRecords.length,
-      averageAttendancePerDay: totalSessions ? Number((attendedRecords.length / totalSessions).toFixed(1)) : 0,
-      averageMinutesAttended: records.length ? Number((totalMinutesAttended / records.length).toFixed(1)) : 0,
-      totalMinutesAttended,
-      totalLeftPermanentlyAfterLogin: leftPermanentlyAfterLogin.length,
-      totalLeftBrieflyNotMoreThan15: leftBrieflyUnder15Min.length,
-      totalCompleted60Minutes: completedFull60Min.length,
-      totalLoggedOutAt50Minutes: loggedOutAt50Min.length,
-    };
+    const metrics = computeMetrics(records, sessions);
+    const { topic, matched } = pickTopic(prompt, req.body.topic);
+    const insights = buildInsights(metrics, topic, scopeLabel);
 
-    let answer = summarizeMetrics(metrics);
+    let answer = insights.points.join('\n');
     let aiAvailable = false;
     if (process.env.OPENAI_API_KEY) {
       const response = await fetch('https://api.openai.com/v1/responses', {
@@ -149,10 +117,13 @@ router.post('/query', authenticateLecturer, async (req, res) => {
 
     return res.json({
       prompt,
+      topic,
+      title: aiAvailable ? 'Attendance insights' : insights.title,
+      points: aiAvailable ? null : insights.points,
       answer,
       metrics,
       aiAvailable,
-      notice: aiAvailable ? null : 'Showing calculated attendance statistics. Add OPENAI_API_KEY in Railway to enable conversational answers.',
+      notice: aiAvailable || matched ? null : "I couldn't match that question, so here is the summary. Try asking about absences, early exits, or 50 vs 60 minutes.",
     });
   } catch (error) {
     console.error('ZEDCLASS AI query failed:', error.message);

@@ -491,14 +491,14 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     }
   }
 
-  async function handleAskAi(prompt = aiPrompt, classId = aiCourseId) {
+  async function handleAskAi(prompt = aiPrompt, topic = null, classId = aiCourseId) {
     if (!prompt.trim()) return;
     setAiLoading(true);
     setError('');
     try {
       const data = await apiRequest('/ai/query', {
         method: 'POST',
-        body: JSON.stringify({ prompt, ...(classId ? { classId } : {}) }),
+        body: JSON.stringify({ prompt, ...(topic ? { topic } : {}), ...(classId ? { classId } : {}) }),
       }, token);
       setAiResponse(data);
       setAiPrompt('');
@@ -927,23 +927,26 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                   <option value="">All courses</option>
                   {classes.map((course) => <option key={course.id} value={course.id}>{course.courseName} — {course.className}</option>)}
                 </select>
-                <input value={aiPrompt} onChange={(event) => setAiPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') handleAskAi(); }} placeholder="Ask ZEDCLASS AI about attendance..." />
-                <button type="button" className="workspace-primary-button" disabled={aiLoading || !aiPrompt.trim()} onClick={() => handleAskAi()}>{aiLoading ? 'Analysing…' : 'Ask AI'}<ArrowRight size={18} /></button>
+                <input value={aiPrompt} onChange={(event) => setAiPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') handleAskAi(); }} placeholder="Ask about attendance, e.g. how many left early?" />
+                <button type="button" className="workspace-primary-button" disabled={aiLoading || !aiPrompt.trim()} onClick={() => handleAskAi()}>{aiLoading ? 'Checking…' : 'Ask'}<ArrowRight size={18} /></button>
               </div>
               <div className="workspace-ai-presets">
-                <button type="button" onClick={() => handleAskAi('Show full attendance summary')}>Full summary</button>
-                <button type="button" onClick={() => handleAskAi('Compare students who completed 50 and 60 minutes')}>50 vs 60 minutes</button>
-                <button type="button" onClick={() => handleAskAi('Show absences and students who left the geofence')}>Absences & exits</button>
+                <button type="button" onClick={() => handleAskAi('Full summary', 'summary')}>Full summary</button>
+                <button type="button" onClick={() => handleAskAi('50 vs 60 minutes', 'completion')}>50 vs 60 minutes</button>
+                <button type="button" onClick={() => handleAskAi('Absences and exits', 'absence')}>Absences & exits</button>
               </div>
               {aiResponse && (
                 <div className="workspace-ai-answer" aria-live="polite">
-                  <div><strong>Attendance insights</strong><button type="button" onClick={() => setAiResponse(null)} aria-label="Clear insights"><X size={17} /></button></div>
-                  <p>{aiResponse.answer}</p>{aiResponse.notice && <small style={{ display: 'block', color: '#71839c', marginTop: '6px' }}>{aiResponse.notice}</small>}
+                  <div><strong>{aiResponse.title || 'Attendance insights'}</strong><button type="button" onClick={() => setAiResponse(null)} aria-label="Clear insights"><X size={17} /></button></div>
+                  {aiResponse.notice && <small className="workspace-ai-notice">{aiResponse.notice}</small>}
+                  {aiResponse.points?.length
+                    ? <ul className="workspace-ai-points">{aiResponse.points.map((point) => <li key={point}>{point}</li>)}</ul>
+                    : <p>{aiResponse.answer}</p>}
                   {aiResponse.metrics && <div className="workspace-ai-metrics">
                     <span><strong>{aiResponse.metrics.totalSessions}</strong>Sessions</span>
                     <span><strong>{aiResponse.metrics.totalAttended}</strong>Attended</span>
                     <span><strong>{aiResponse.metrics.totalAbsent}</strong>Absent</span>
-                    <span><strong>{aiResponse.metrics.averageMinutesAttended}</strong>Avg minutes</span>
+                    <span><strong>{aiResponse.metrics.attendanceRate ?? 0}%</strong>Attendance rate</span>
                   </div>}
                 </div>
               )}
