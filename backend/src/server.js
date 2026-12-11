@@ -21,8 +21,8 @@ const notificationRoutes = require('./routes/notifications');
 const settingsRoutes = require('./routes/settings');
 
 const app = express();
-// Railway sits behind one proxy; this makes req.ip the real client address for rate limiting.
-app.set('trust proxy', 1);
+// Railway forwards through two hops (edge + internal proxy); trusting 2 makes req.ip the real client address.
+app.set('trust proxy', 2);
 app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.set({
