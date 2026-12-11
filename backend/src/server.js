@@ -78,6 +78,8 @@ app.get('/api/health', (req, res) => {
     emailDeliveryConfigured: isEmailDeliveryConfigured(),
     conversationalAiConfigured: Boolean(process.env.OPENAI_API_KEY),
     lecturerPushConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
+    // TEMPORARY diagnostics for rate limiting; remove once the proxy setup is confirmed.
+    _net: { ip: req.ip, forwardedFor: req.headers['x-forwarded-for'] || null, instance: require('os').hostname() },
   });
 });
 

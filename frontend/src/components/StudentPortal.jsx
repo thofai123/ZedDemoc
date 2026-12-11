@@ -623,6 +623,10 @@ export default function StudentPortal({ sessionToken }) {
           <label htmlFor="student-id" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Unique Student ID</label>
           <input id="student-id" name="username" autoComplete="username" className="input-field" placeholder="e.g., 202145892" value={studentId} onChange={(e) => setStudentId(e.target.value)} required />
         </div>
+        <div>
+          <label htmlFor="student-pin" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>{isFirstTime ? 'Create a PIN' : 'PIN'} (up to 6 letters or numbers)</label>
+          <input id="student-pin" name="password" type="password" autoComplete={isFirstTime ? 'new-password' : 'current-password'} maxLength={6} className="input-field" placeholder="Up to 6 characters" value={pin} onChange={(e) => setPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} required />
+        </div>
         {isFirstTime && (
           <div>
             <label htmlFor="student-recovery-email" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Recovery email</label>
