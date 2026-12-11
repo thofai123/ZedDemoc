@@ -1,9 +1,43 @@
 const express = require('express');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
+const fs = require('fs');
 const { getZambianCalendarYear, summarizeAttendanceRecords } = require('../utils/helpers');
+const {
+  buildRoster, buildStudentHistory, toCsv, zambiaDate, zambiaTime, safeFilePart,
+} = require('../utils/attendanceStats');
 
 const router = express.Router();
+
+// Every session (with slim records) for one lecturer, optionally one course.
+function loadSessionsForRoster(lecturerId, classId = null, { withStudent = false, withTimes = false } = {}) {
+  return prisma.attendanceSession.findMany({
+    where: { class: { lecturerId }, ...(classId ? { classId } : {}) },
+    select: {
+      id: true,
+      classId: true,
+      startedAt: true,
+      expiresAt: true,
+      isActive: true,
+      records: {
+        select: {
+          studentId: true,
+          status: true,
+          ...(withStudent ? { student: { select: { studentId: true, fullName: true } } } : {}),
+          ...(withTimes ? {
+            checkInTime: true, checkOutTime: true, totalMinutesInRange: true,
+            minutesOutOfRange: true, manualLecturerEdit: true,
+          } : {}),
+        },
+      },
+    },
+    orderBy: { startedAt: 'asc' },
+  });
+}
+
+function findOwnedClass(lecturerId, classId) {
+  return prisma.class.findFirst({ where: { id: classId, lecturerId } });
+}
 
 function normalizeClassInput(body) {
   const className = typeof body.className === 'string' ? body.className.trim() : '';
@@ -44,7 +78,7 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
     const now = new Date();
     const since = new Date(now.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
 
-    const [classes, sessions] = await Promise.all([
+    const [classes, sessions, allSessions] = await Promise.all([
       prisma.class.findMany({
         where: { lecturerId: req.lecturer.id },
         include: { _count: { select: { sessions: true } } },
@@ -68,7 +102,19 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
         },
         orderBy: { startedAt: 'asc' },
       }),
+      loadSessionsForRoster(req.lecturer.id),
     ]);
+
+    const classesWithRates = classes.map((course) => {
+      const roster = buildRoster(allSessions.filter((session) => session.classId === course.id), now);
+      return {
+        ...course,
+        attendanceRate: roster.attendanceRate,
+        heldSessions: roster.heldSessions,
+        studentCount: roster.students.length,
+        atRiskCount: roster.students.filter((student) => student.atRisk).length,
+      };
+    });
 
     const dateKey = (value) => new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Lusaka',
@@ -111,7 +157,7 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
     res.json({
       rangeDays: days,
       generatedAt: now.toISOString(),
-      classes,
+      classes: classesWithRates,
       summary: {
         courseCount: classes.length,
         availableCourseSlots: Math.max(0, 5 - classes.length),
@@ -146,6 +192,148 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
   } catch (err) {
     console.error('Dashboard overview error:', err.message);
     res.status(500).json({ error: 'Failed to load dashboard overview.' });
+  }
+});
+
+// GET /api/classes/at-risk
+// Students below the attendance threshold, across all of the lecturer's courses.
+router.get('/at-risk', authenticateLecturer, async (req, res) => {
+  try {
+    const [classes, sessions] = await Promise.all([
+      prisma.class.findMany({ where: { lecturerId: req.lecturer.id }, select: { id: true, courseName: true, className: true } }),
+      loadSessionsForRoster(req.lecturer.id, null, { withStudent: true }),
+    ]);
+    const now = new Date();
+    let threshold;
+    let minSessions;
+    const students = [];
+    for (const course of classes) {
+      const roster = buildRoster(sessions.filter((session) => session.classId === course.id), now);
+      threshold = roster.threshold;
+      minSessions = roster.minSessions;
+      for (const student of roster.students) {
+        if (student.atRisk) students.push({ ...student, classId: course.id, courseName: course.courseName, className: course.className });
+      }
+    }
+    students.sort((a, b) => a.rate - b.rate);
+    res.json({ threshold, minSessions, students });
+  } catch (err) {
+    console.error('At-risk list error:', err.message);
+    res.status(500).json({ error: 'Failed to load students needing attention.' });
+  }
+});
+
+// GET /api/classes/:id/students — course roster with attendance % per student
+router.get('/:id/students', authenticateLecturer, async (req, res) => {
+  try {
+    const course = await findOwnedClass(req.lecturer.id, req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found.' });
+    const sessions = await loadSessionsForRoster(req.lecturer.id, course.id, { withStudent: true });
+    res.json({
+      classInfo: { id: course.id, courseName: course.courseName, className: course.className, yearOfStudy: course.yearOfStudy },
+      ...buildRoster(sessions),
+    });
+  } catch (err) {
+    console.error('Course roster error:', err.message);
+    res.status(500).json({ error: 'Failed to load course students.' });
+  }
+});
+
+// GET /api/classes/:id/students/:studentDbId/history — one student's sessions in this course
+router.get('/:id/students/:studentDbId/history', authenticateLecturer, async (req, res) => {
+  try {
+    const course = await findOwnedClass(req.lecturer.id, req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found.' });
+    const [student, sessions] = await Promise.all([
+      prisma.student.findUnique({ where: { id: req.params.studentDbId }, select: { id: true, studentId: true, fullName: true } }),
+      loadSessionsForRoster(req.lecturer.id, course.id, { withTimes: true }),
+    ]);
+    const history = student ? buildStudentHistory(sessions, student.id) : null;
+    if (!history) return res.status(404).json({ error: 'This student has no attendance in this course.' });
+    const rosterEntry = buildRoster(sessions).students.find((entry) => entry.id === student.id);
+    res.json({ student, summary: rosterEntry, history: history.reverse() });
+  } catch (err) {
+    console.error('Student history error:', err.message);
+    res.status(500).json({ error: 'Failed to load student history.' });
+  }
+});
+
+// GET /api/classes/:id/export.csv?type=records|students
+router.get('/:id/export.csv', authenticateLecturer, async (req, res) => {
+  try {
+    const course = await findOwnedClass(req.lecturer.id, req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found.' });
+    const type = req.query.type === 'students' ? 'students' : 'records';
+    const sessions = await loadSessionsForRoster(req.lecturer.id, course.id, { withStudent: true, withTimes: true });
+
+    let csv;
+    if (type === 'students') {
+      const roster = buildRoster(sessions);
+      csv = toCsv(
+        ['Student ID', 'Full name', 'Sessions held', 'Attended', 'Absent', 'Not checked in', 'Attendance %', 'Needs attention', 'Last seen'],
+        roster.students.map((s) => [
+          s.studentId, s.fullName, s.held, s.attended, s.absent, s.missed,
+          s.rate === null ? '' : s.rate, s.atRisk ? 'Yes' : 'No', zambiaDate(s.lastSeen),
+        ]),
+      );
+    } else {
+      const rows = [];
+      for (const session of [...sessions].reverse()) {
+        for (const r of session.records) {
+          rows.push([
+            zambiaDate(session.startedAt), zambiaTime(session.startedAt),
+            r.student?.studentId, r.student?.fullName, r.status,
+            zambiaTime(r.checkInTime), zambiaTime(r.checkOutTime),
+            r.totalMinutesInRange, r.minutesOutOfRange, r.manualLecturerEdit ? 'Yes' : 'No',
+          ]);
+        }
+      }
+      csv = toCsv(
+        ['Session date', 'Session start (CAT)', 'Student ID', 'Full name', 'Status', 'Check-in (CAT)', 'Check-out (CAT)', 'Minutes in range', 'Minutes out of range', 'Manual edit'],
+        rows,
+      );
+    }
+
+    const fileName = `${safeFilePart(course.courseName)}_${safeFilePart(course.className)}_${type}_${zambiaDate(new Date())}.csv`;
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.set('Cache-Control', 'no-store');
+    res.send(csv);
+  } catch (err) {
+    console.error('CSV export error:', err.message);
+    res.status(500).json({ error: 'Failed to export attendance.' });
+  }
+});
+
+// DELETE /api/classes/:id — removes the course, its sessions, records and archive files.
+router.delete('/:id', authenticateLecturer, async (req, res) => {
+  try {
+    const course = await findOwnedClass(req.lecturer.id, req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found.' });
+
+    const activeSession = await prisma.attendanceSession.findFirst({
+      where: { classId: course.id, isActive: true, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (activeSession) {
+      return res.status(409).json({ error: 'End or cancel the active class session before deleting this course.' });
+    }
+
+    const archives = await prisma.sessionArchive.findMany({
+      where: { session: { classId: course.id } },
+      select: { filePath: true },
+    });
+    await prisma.class.delete({ where: { id: course.id } }); // cascades to sessions, records, pings, archives
+    for (const { filePath } of archives) {
+      try { if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath); }
+      catch (unlinkErr) { console.error('Archive file cleanup failed:', unlinkErr.message); }
+    }
+
+    const remaining = await prisma.class.count({ where: { lecturerId: req.lecturer.id } });
+    res.json({ message: `${course.courseName} was deleted.`, remainingSlots: Math.max(0, 5 - remaining) });
+  } catch (err) {
+    console.error('Delete course error:', err.message);
+    res.status(500).json({ error: 'Failed to delete course.' });
   }
 });
 

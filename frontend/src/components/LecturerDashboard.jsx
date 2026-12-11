@@ -1,20 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
-  Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
-  CheckCircle2, ChevronRight, Clock3, Download, GraduationCap,
-  LayoutDashboard, LogOut, Menu, Play, Plus, QrCode, Search, Share2,
-  Pencil, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Users, WifiOff, X,
+  AlertTriangle, Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined,
+  ChevronRight, Clock3, Download, GraduationCap, LayoutDashboard, ListChecks, LogOut, Menu,
+  Play, Plus, QrCode, Search, Share2, Pencil, Settings, ShieldCheck, SlidersHorizontal,
+  Sparkles, Trash2, Users, WifiOff, X,
 } from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
 import LecturerSettings from './LecturerSettings';
+import Modal from './Modal';
+import CourseStudents from './CourseStudents';
+import BulkMarkModal from './BulkMarkModal';
+import DeleteCourseModal from './DeleteCourseModal';
+import AtRiskPanel from './AtRiskPanel';
+import { formatRate, rateTone } from '../utils/format';
 import { disableLecturerNotifications, enableLecturerNotifications } from '../notifications/push';
 
 const navItems = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'courses', label: 'My courses', icon: BookOpen },
   { id: 'live-classroom', label: 'Live session', icon: Users },
+  { id: 'at-risk', label: 'Needs attention', icon: AlertTriangle },
   { id: 'recent-sessions', label: 'Session archives', icon: Archive },
   { id: 'attendance-overview', label: 'Attendance insights', icon: ChartNoAxesCombined },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -57,19 +64,6 @@ function StatCard({ icon: Icon, title, value, note, tone, onClick }) {
     </button>
   );
 }
-function Modal({ title, onClose, children }) {
-  return (
-    <div className="workspace-modal-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      <section className="workspace-modal" role="dialog" aria-modal="true" aria-label={title}>
-        <header><h2>{title}</h2><button type="button" className="workspace-icon-button" onClick={onClose} aria-label="Close"><X size={21} /></button></header>
-        {children}
-      </section>
-    </div>
-  );
-}
-
 export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const offlineMarksStorageKey = OFFLINE_MARKS_STORAGE_KEY + '_' + lecturer.id;
   const [overview, setOverview] = useState(null);
@@ -110,6 +104,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [historyError, setHistoryError] = useState('');
   const [selectedHistoryDate, setSelectedHistoryDate] = useState(() => zambiaDateKey());
   const [courseMetrics, setCourseMetrics] = useState(null);
+  const [deletingCourse, setDeletingCourse] = useState(null);
+  const [showBulkMark, setShowBulkMark] = useState(false);
   const historyRequestRef = useRef(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
@@ -528,7 +524,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       } catch { /* The saved record will appear on the next live refresh. */ }
       refreshDashboard(rangeDays);
     } catch (err) {
-      if (err.message.startsWith('Cannot reach ZedDemoc server') || !navigator.onLine) {
+      if (err.message.startsWith('Cannot reach ZEDCLASS') || !navigator.onLine) {
         setIsOnline(false);
         try {
           queueOfflineMark(mark);
@@ -656,10 +652,10 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     setDashboardDetail({ type: 'session', session });
   }
 
-  async function openCourseInsights(course) {
+  async function openCourseInsights(course, focusStudentId = null) {
     const requestId = ++historyRequestRef.current;
     setAiCourseId(course.id);
-    setDashboardDetail({ type: 'course', course });
+    setDashboardDetail({ type: 'course', course, focusStudentId });
     setCourseMetrics(null);
     setHistoryError('');
     setHistoryLoading(true);
@@ -672,6 +668,53 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       if (requestId === historyRequestRef.current) setHistoryLoading(false);
     }
   }
+  // Bulk marks use the same sync endpoint as the offline queue, and fall back to the queue
+  // when the device is offline or earlier changes are still waiting to sync.
+  async function submitBulkMarks(marks) {
+    if (!activeSession) throw new Error('This class session has ended.');
+    const queueAll = (note) => {
+      for (const mark of marks) queueOfflineMark({ ...mark, sessionId: activeSession.id });
+      setStatusMsg(marks.length + ' attendance change(s) ' + note);
+    };
+    if (!navigator.onLine) { queueAll('saved on this device. They will sync when the connection returns.'); return; }
+    if (readPendingOfflineMarks().length > 0) {
+      await flushPendingOfflineMarks();
+      if (readPendingOfflineMarks().length > 0) { queueAll('queued behind earlier changes.'); return; }
+    }
+    try {
+      const result = await apiRequest('/sessions/' + encodeURIComponent(activeSession.id) + '/offline-marks/sync', {
+        method: 'POST',
+        body: JSON.stringify({ marks }),
+      }, token);
+      setStatusMsg(result.syncedCount + ' student(s) marked.');
+      try {
+        const data = await apiRequest('/sessions/' + encodeURIComponent(activeSession.id) + '/live', {}, token);
+        setLiveRecords(data.session.records || []);
+      } catch { /* picked up by the next live refresh */ }
+      refreshDashboard(rangeDays);
+    } catch (err) {
+      if (err.message.startsWith('Cannot reach ZEDCLASS') || !navigator.onLine) {
+        setIsOnline(false);
+        queueAll('saved on this device. They will sync when the connection returns.');
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  function openAtRiskStudent(student) {
+    const course = classes.find((c) => c.id === student.classId)
+      || { id: student.classId, courseName: student.courseName, className: student.className };
+    openCourseInsights(course, student.id);
+  }
+
+  function handleCourseDeleted(message) {
+    setDeletingCourse(null);
+    setDashboardDetail(null);
+    setStatusMsg(message);
+    refreshDashboard(rangeDays);
+  }
+
   const showSetupWizard = () => {
     setEditingClass(null);
     setShowWizard(true);
@@ -813,8 +856,16 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                       <span><CalendarDays size={18} />{course._count?.sessions || 0} sessions recorded</span>
                       <span>{course.calendarYear}</span>
                     </div>
+                    <div className="workspace-course-rate">
+                      <span className={`workspace-rate is-${rateTone(course.attendanceRate)}`}>{formatRate(course.attendanceRate)}</span>
+                      <span>{course.attendanceRate === null || course.attendanceRate === undefined
+                        ? 'Attendance appears after the first finished class'
+                        : `attendance · ${course.studentCount} student${course.studentCount === 1 ? '' : 's'}`}</span>
+                      {course.atRiskCount > 0 && <span className="workspace-course-risk"><AlertTriangle size={14} />{course.atRiskCount} below threshold</span>}
+                    </div>
                     <div className="workspace-course-footer">
                       <button type="button" aria-label={`Edit ${course.courseName}`} onClick={() => showCourseEditor(course)}><Pencil size={15} />Edit</button>
+                      <button type="button" className="workspace-course-delete" aria-label={`Delete ${course.courseName}`} onClick={() => setDeletingCourse(course)}><Trash2 size={15} />Delete</button>
                       <button type="button" onClick={() => openCourseInsights(course)}>View insights <ArrowRight size={18} /></button>
                       <button type="button" onClick={() => handleStartSession(course)}>Start class <ArrowRight size={18} /></button>
                     </div>
@@ -836,6 +887,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                 </button>
               )}
             </section>
+
+            <AtRiskPanel token={token} refreshKey={overview?.generatedAt} onOpenStudent={openAtRiskStudent} />
 
             <section className="workspace-live-panel" id="live-classroom">
               <div className="workspace-panel-heading">
@@ -860,7 +913,11 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                     </div>
                   </div>
 
-                  <div className="workspace-live-table-heading"><h3><Users size={19} />Live attendance</h3><span>{liveRecordsWithPending.length} check-ins</span></div>
+                  <div className="workspace-live-table-heading">
+                    <h3><Users size={19} />Live attendance</h3>
+                    <span>{liveRecordsWithPending.length} check-ins</span>
+                    <button type="button" className="btn-secondary" onClick={() => setShowBulkMark(true)}><ListChecks size={16} />Mark from class list</button>
+                  </div>
                   <div className="workspace-table-wrap">
                     <table className="workspace-table">
                       <thead><tr><th>Student ID</th><th>Student</th><th>Check-in</th><th>In range</th><th>Out of range</th><th>Status</th></tr></thead>
@@ -880,7 +937,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                   </div>
 
                   <details className="workspace-manual-edit">
-                    <summary><WifiOff size={17} />Manual attendance override</summary>
+                    <summary><WifiOff size={17} />Mark one student manually</summary>
                     <p style={{ color: '#64748b', fontSize: '0.88rem', margin: '8px 0 12px' }}>{isOnline ? 'Edits save to the server now. If the connection drops, they are kept on this device and synced later.' : 'You are offline. Edits are kept on this device and will sync when the connection returns.'}</p>
                     <form onSubmit={handleOfflineSave}>
                       <input className="input-field" placeholder="Student ID" value={offlineStudentId} onChange={(event) => setOfflineStudentId(event.target.value)} required />
@@ -983,6 +1040,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
       {dashboardDetail && (
         <Modal
+          wide={dashboardDetail.type === 'course'}
           title={dashboardDetail.type === 'date'
             ? 'Attendance · ' + formatZambianDate(new Date(selectedHistoryDate + 'T12:00:00+02:00'))
             : dashboardDetail.type === 'sessions'
@@ -1070,6 +1128,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                 <>
                   <p className="workspace-modal-copy">{courseMetrics.classInfo.className} · Year {courseMetrics.classInfo.yearOfStudy} · Calendar year {courseMetrics.classInfo.calendarYear}</p>
                   <div className="workspace-detail-metrics">
+                    <div><strong className={`workspace-rate-text is-${rateTone(classes.find((c) => c.id === courseMetrics.classInfo.id)?.attendanceRate)}`}>{formatRate(classes.find((c) => c.id === courseMetrics.classInfo.id)?.attendanceRate)}</strong><span>Course attendance</span></div>
                     <div><strong>{courseMetrics.summary.totalLectures}</strong><span>Sessions held</span></div>
                     <div><strong>{courseMetrics.summary.totalCheckIns}</strong><span>Student check-ins</span></div>
                     <div><strong>{courseMetrics.summary.totalCompletedAttendance}</strong><span>Completed attendance</span></div>
@@ -1079,6 +1138,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                     <div><strong>{courseMetrics.attendanceInsights?.briefOutOfRangeExits ?? 0}</strong><span>Brief exits under 15 min</span></div>
                     <div><strong>{(courseMetrics.attendanceInsights?.completed50To59Minutes ?? 0) + (courseMetrics.attendanceInsights?.completed60Minutes ?? 0)}</strong><span>50–60 minute completions</span></div>
                   </div>
+                  <CourseStudents
+                    token={token}
+                    classInfo={courseMetrics.classInfo}
+                    sessions={courseMetrics.sessions}
+                    focusStudentId={dashboardDetail.focusStudentId}
+                  />
                   <h3 className="workspace-detail-heading">Course sessions</h3>
                   {courseMetrics.sessions.length === 0
                     ? <p className="workspace-detail-state">No sessions have been recorded for this course.</p>
@@ -1131,6 +1196,18 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             </div>
           )}
         </Modal>
+      )}
+      {deletingCourse && (
+        <DeleteCourseModal token={token} course={deletingCourse} onDeleted={handleCourseDeleted} onClose={() => setDeletingCourse(null)} />
+      )}
+      {showBulkMark && activeSession && (
+        <BulkMarkModal
+          token={token}
+          session={activeSession}
+          liveRecords={liveRecordsWithPending}
+          onSubmit={submitBulkMarks}
+          onClose={() => setShowBulkMark(false)}
+        />
       )}
       {showSessionPicker && (
         <Modal title="Choose a course to start" onClose={() => setShowSessionPicker(false)}>
