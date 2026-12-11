@@ -10,10 +10,47 @@ function isValidEmailAddress(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
 }
 
+// Railway's Hobby plan blocks outbound SMTP (ports 25/465/587), so on Railway use an
+// HTTPS email API: Brevo (free tier, can send from a verified Gmail address) or Resend.
+// Provider order: Brevo, then Resend, then SMTP.
+const EMAIL_TIMEOUT_MS = 15000;
+
 function isEmailDeliveryConfigured() {
+  const brevoConfigured = Boolean(process.env.BREVO_API_KEY && process.env.BREVO_FROM);
   const resendConfigured = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM);
   const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
-  return resendConfigured || smtpConfigured;
+  return brevoConfigured || resendConfigured || smtpConfigured;
+}
+
+function emailProviderName() {
+  if (process.env.BREVO_API_KEY) return 'brevo';
+  if (process.env.RESEND_API_KEY) return 'resend';
+  if (process.env.SMTP_HOST) return 'smtp';
+  return null;
+}
+
+async function postJson(url, headers, body, providerLabel) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
+    });
+  } catch (cause) {
+    const error = new Error(providerLabel + ' could not be reached: ' + (cause.name === 'TimeoutError' ? 'timed out' : cause.message));
+    error.code = 'EMAIL_PROVIDER_REQUEST_FAILED';
+    throw error;
+  }
+  if (!response.ok) {
+    let detail = '';
+    try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+    console.error(providerLabel + ' email request failed (HTTP ' + response.status + '): ' + detail);
+    const error = new Error(providerLabel + ' email request failed (HTTP ' + response.status + ').');
+    error.code = 'EMAIL_PROVIDER_REQUEST_FAILED';
+    throw error;
+  }
 }
 
 function getMailer() {
@@ -36,10 +73,29 @@ function getMailer() {
     port,
     secure,
     auth: { user, pass },
+    // Fail fast instead of hanging when the host blocks SMTP (as Railway Hobby does).
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: EMAIL_TIMEOUT_MS,
   });
 }
 
 async function sendEmail({ to, subject, text }) {
+  if (process.env.BREVO_API_KEY) {
+    if (!process.env.BREVO_FROM) {
+      const error = new Error('BREVO_FROM (a verified sender email) is required when Brevo is configured.');
+      error.code = 'EMAIL_PROVIDER_NOT_CONFIGURED';
+      throw error;
+    }
+    await postJson('https://api.brevo.com/v3/smtp/email', { 'api-key': process.env.BREVO_API_KEY }, {
+      sender: { email: process.env.BREVO_FROM, name: process.env.BREVO_FROM_NAME || 'ZEDCLASS' },
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+    }, 'Brevo');
+    return;
+  }
+
   if (process.env.RESEND_API_KEY) {
     if (!process.env.RESEND_FROM) {
       const error = new Error('RESEND_FROM is required when Resend is configured.');
@@ -47,25 +103,12 @@ async function sendEmail({ to, subject, text }) {
       throw error;
     }
 
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + process.env.RESEND_API_KEY,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: process.env.RESEND_FROM,
-        to: [to],
-        subject,
-        text,
-      }),
-    });
-
-    if (!response.ok) {
-      const error = new Error('Resend email request failed (HTTP ' + response.status + ').');
-      error.code = 'EMAIL_PROVIDER_REQUEST_FAILED';
-      throw error;
-    }
+    await postJson('https://api.resend.com/emails', { Authorization: 'Bearer ' + process.env.RESEND_API_KEY }, {
+      from: process.env.RESEND_FROM,
+      to: [to],
+      subject,
+      text,
+    }, 'Resend');
     return;
   }
 
@@ -113,5 +156,7 @@ module.exports = {
   hashOtp,
   isValidEmailAddress,
   isEmailDeliveryConfigured,
+  emailProviderName,
+  sendEmail,
   sendOtpEmail,
 };

@@ -10,7 +10,7 @@ require('dotenv').config();
 const prisma = require('./config/db');
 const { archiveSessionToZip, getZambianCalendarYear } = require('./utils/helpers');
 const { finalizeSessionRecords } = require('./utils/finalize');
-const { isEmailDeliveryConfigured } = require('./utils/otpEmail');
+const { isEmailDeliveryConfigured, emailProviderName } = require('./utils/otpEmail');
 
 const authRoutes = require('./routes/auth');
 const classRoutes = require('./routes/classes');
@@ -76,6 +76,7 @@ app.get('/api/health', (req, res) => {
     calendarYear: getZambianCalendarYear(),
     country: 'Zambia',
     emailDeliveryConfigured: isEmailDeliveryConfigured(),
+    emailProvider: emailProviderName(),
     conversationalAiConfigured: Boolean(process.env.OPENAI_API_KEY),
     lecturerPushConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
   });
