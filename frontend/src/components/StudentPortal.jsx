@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { MapPin, CheckCircle2, Clock, AlertTriangle, Lock, Wifi, WifiOff } from 'lucide-react';
+import {
+  AlertTriangle, CheckCircle2, Clock, KeyRound, LocateFixed, Lock, LogOut, MapPin, RefreshCw,
+  ShieldCheck, UserPlus, UserRound, Wifi, WifiOff,
+} from 'lucide-react';
 import AttendanceTracking from '../native/attendanceTracking';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 
@@ -59,6 +62,7 @@ export default function StudentPortal({ sessionToken }) {
   });
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [checkedOutMessage, setCheckedOutMessage] = useState('');
+  const [confirmingCheckout, setConfirmingCheckout] = useState(false);
 
   const lastSentTimestampRef = useRef(0);
 
@@ -104,7 +108,7 @@ export default function StudentPortal({ sessionToken }) {
         setLiveMetrics((previous) => ({ ...previous, ...latest }));
         if (latest.status === 'ABSENT') {
           localStorage.removeItem(activeStorageKey);
-          setGateError('Attendance Cancelled: Android location tracking verified more than 15 minutes outside the classroom range.');
+          setGateError('Attendance cancelled: your phone was outside the classroom range for more than 15 minutes.');
         } else if (latest.status === 'ATTENDED') {
           localStorage.removeItem(activeStorageKey);
           setCheckedOutMessage(`Attendance completed (${latest.totalMinutesInRange} verified minutes). You have been logged out.`);
@@ -142,12 +146,12 @@ export default function StudentPortal({ sessionToken }) {
 
   useEffect(() => {
     if (!sessionToken) {
-      setGateError('Access Restricted: Students can only access ZedDemoc by scanning an active class QR code or opening the session link.');
+      setGateError('Scan your lecturer’s class QR code, or open the session link they shared, to check in.');
       setCheckingGate(false);
       return;
     }
     if (!navigator.geolocation) {
-      setGateError('Location services are required by ZedDemoc.');
+      setGateError('This browser can’t share your location, which ZEDCLASS needs to confirm you’re in class. Try Chrome or Safari.');
       setCheckingGate(false);
       return;
     }
@@ -167,13 +171,15 @@ export default function StudentPortal({ sessionToken }) {
           setCheckingGate(false);
         }
       },
-      () => {
+      (geoError) => {
         if (!checkedInRecord) {
-          setGateError('Location Permission Denied: You must grant GPS location consent to register or log in.');
+          setGateError(geoError?.code === 1
+            ? 'Location access was blocked. Allow location for this site in your browser settings, then try again.'
+            : 'We couldn’t get a GPS location fix. Turn on location, move near a window, then try again.');
         }
         setCheckingGate(false);
       },
-      { enableHighAccuracy: true }
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
   }, [sessionToken]);
 
@@ -212,7 +218,7 @@ export default function StudentPortal({ sessionToken }) {
 
       if (res.status === 'ABSENT') {
         localStorage.removeItem(activeStorageKey);
-        setGateError(`Attendance Cancelled: Continuous tracking detected you left the ${radiusLabel}m classroom vicinity for more than 15 minutes.`);
+        setGateError(`Attendance cancelled: you were more than ${radiusLabel} m from the classroom for over 15 minutes.`);
       } else if (res.status === 'ATTENDED') {
         localStorage.removeItem(activeStorageKey);
         setCheckedOutMessage(`Attendance completed (${res.totalMinutesInRange} real minutes verified). You have been logged out.`);
@@ -251,7 +257,7 @@ export default function StudentPortal({ sessionToken }) {
         }));
         if (syncRes.latest.status === 'ABSENT') {
           localStorage.removeItem(activeStorageKey);
-          setGateError(`Attendance Cancelled: Offline tracking logs showed you were outside the ${radiusLabel}m range for over 15 minutes.`);
+          setGateError(`Attendance cancelled: your saved location checks show you were outside the ${radiusLabel} m range for over 15 minutes.`);
         } else if (syncRes.latest.status === 'ATTENDED') {
           localStorage.removeItem(activeStorageKey);
           setCheckedOutMessage(`Attendance completed (${syncRes.latest.totalMinutesInRange} verified minutes, ${syncRes.latest.randomChecksPassed}/2 scheduled checks). You have been logged out.`);
@@ -450,7 +456,9 @@ export default function StudentPortal({ sessionToken }) {
 
   async function handleManualCheckout() {
     if ((liveMetrics.totalMinutesInRange || 0) < REQUIRED_ATTENDANCE_SECONDS / 60 || (liveMetrics.randomChecksPassed || 0) < 2) return;
-    if (!navigator.geolocation || !checkedInRecord) return;
+    if (!navigator.geolocation || !checkedInRecord || confirmingCheckout) return;
+    setFormError('');
+    setConfirmingCheckout(true);
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
@@ -467,223 +475,345 @@ export default function StudentPortal({ sessionToken }) {
           setCheckedOutMessage(res.message);
         } catch (err) {
           setFormError(err.message);
+        } finally {
+          setConfirmingCheckout(false);
         }
       },
-      () => setFormError('Location permission required to confirm attendance and log out.'),
-      { enableHighAccuracy: true }
+      (geoError) => {
+        setConfirmingCheckout(false);
+        setFormError(geoError?.code === 1
+          ? 'Allow location for this site so ZEDCLASS can confirm you’re still in class.'
+          : 'Couldn’t confirm your location. Move near a window and tap the button again.');
+      },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI: a four-step flow — 1 Location · 2 Sign in · 3 In class · 4 Done.
+  // ---------------------------------------------------------------------------
+  const STEPS = ['Location', 'Sign in', 'In class', 'Done'];
+  const currentStep = checkingGate ? 0 : checkedOutMessage ? 3 : checkedInRecord ? 2 : 1;
+
+  // failedAt: index of the step that failed, or null.
+  function renderSteps(failedAt = null) {
+    const activeStep = failedAt ?? currentStep;
+    return (
+      <ol className="student-steps" aria-label="Check-in progress">
+        {STEPS.map((label, index) => {
+          const state = index === failedAt ? 'failed'
+            : index < activeStep ? 'done' : index === activeStep ? 'current' : 'todo';
+          return (
+            <li key={label} className={`is-${state}`} aria-current={state === 'current' ? 'step' : undefined}>
+              <span>{state === 'done' ? <CheckCircle2 size={15} /> : index + 1}</span>
+              <small>{label}</small>
+            </li>
+          );
+        })}
+      </ol>
     );
   }
 
   if (checkingGate) {
     return (
-      <div className="glass-card" style={{ maxWidth: '460px', margin: '60px auto', padding: '30px', textAlign: 'center' }}>
-        <MapPin size={32} color="#0284c7" style={{ marginBottom: '10px' }} />
-        <h2 style={{ margin: '0 0 8px', color: '#0c4a6e' }}>Verifying Classroom Proximity...</h2>
-        <p style={{ margin: 0, color: '#475569' }}>Please allow location permission when prompted.</p>
-      </div>
+      <main className="student-shell">
+        {renderSteps()}
+        <section className="student-card student-center" aria-live="polite">
+          <span className="student-hero-icon is-pulse"><LocateFixed size={30} /></span>
+          <h2>Checking you’re in the classroom</h2>
+          <p>When your browser asks, tap <strong>Allow</strong> so ZEDCLASS can confirm your location.</p>
+          <p className="student-hint">Indoors, this can take up to 15 seconds.</p>
+        </section>
+      </main>
     );
   }
 
   if (gateError) {
+    const kind = /cancel/i.test(gateError) ? 'cancelled'
+      : !sessionToken ? 'no-session'
+        : /out of bounds|away/i.test(gateError) ? 'range'
+          : /location|browser/i.test(gateError) ? 'location'
+            : 'blocked';
+    const titles = {
+      cancelled: 'Attendance cancelled',
+      'no-session': 'Scan the class QR code',
+      location: 'Location needed',
+      range: 'You’re too far from the classroom',
+      blocked: 'You can’t check in right now',
+    };
+    const rangeMatch = kind === 'range' && gateError.match(/(\d+)\s*m away.*?within (\d+)\s*m/i);
+    const message = rangeMatch
+      ? `You’re about ${Number(rangeMatch[1]).toLocaleString('en-GB')} m from the classroom. You need to be within ${rangeMatch[2]} m to check in.`
+      : gateError;
     return (
-      <div className="glass-card" style={{ maxWidth: '460px', margin: '60px auto', padding: '30px', textAlign: 'center', borderColor: '#fca5a5' }}>
-        <AlertTriangle size={36} color="#dc2626" style={{ marginBottom: '10px' }} />
-        <h2 style={{ margin: '0 0 8px', color: '#991b1b' }}>ZedDemoc Access Blocked</h2>
-        <p style={{ margin: 0, color: '#7f1d1d', lineHeight: 1.5 }}>{gateError}</p>
-      </div>
+      <main className="student-shell">
+        {renderSteps(kind === 'cancelled' ? 2 : 0)}
+        <section className="student-card student-center is-error" role="alert">
+          <span className="student-hero-icon is-error">{kind === 'location' ? <MapPin size={30} /> : <AlertTriangle size={30} />}</span>
+          <h2>{titles[kind]}</h2>
+          <p>{message}</p>
+          {kind === 'location' && (
+            <ol className="student-help-list">
+              <li>Turn on location (GPS) on your phone.</li>
+              <li>Tap the lock or ⓘ icon next to the web address and allow <strong>Location</strong>.</li>
+              <li>Come back here and tap <strong>Try again</strong>.</li>
+            </ol>
+          )}
+          {kind === 'range' && <p className="student-hint">Phone GPS can be off by 10–30 m indoors. If you’re in class, move nearer a window or the front of the room, then try again.</p>}
+          {kind !== 'no-session' && kind !== 'cancelled' && (
+            <button type="button" className="student-primary" onClick={() => window.location.reload()}><RefreshCw size={18} />Try again</button>
+          )}
+          {kind === 'cancelled' && <p className="student-hint">If you think this is a mistake, speak to your lecturer — they can correct your attendance.</p>}
+        </section>
+      </main>
     );
   }
 
   if (checkedOutMessage) {
     return (
-      <div className="glass-card" style={{ maxWidth: '460px', margin: '60px auto', padding: '30px', textAlign: 'center' }}>
-        <CheckCircle2 size={42} color="#16a34a" style={{ marginBottom: '10px' }} />
-        <h2 style={{ margin: '0 0 8px', color: '#14532d' }}>Attendance Completed</h2>
-        <p style={{ margin: 0, color: '#166534' }}>{checkedOutMessage}</p>
-      </div>
+      <main className="student-shell">
+        {renderSteps()}
+        <section className="student-card student-center is-success" role="status">
+          <span className="student-hero-icon is-success"><CheckCircle2 size={34} /></span>
+          <h2>You’re all done</h2>
+          <p>{checkedOutMessage}</p>
+          <p className="student-hint">You can close this page.</p>
+        </section>
+      </main>
     );
   }
 
   if (checkedInRecord) {
+    const requiredMinutes = REQUIRED_ATTENDANCE_SECONDS / 60;
     const verifiedMinutes = liveMetrics.totalMinutesInRange || 0;
     const randomChecksPassed = liveMetrics.randomChecksPassed || 0;
-    const waitingForChecks = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed < 2;
-    const waitingForVerification = attendanceCountdownSeconds === 0 && verifiedMinutes < REQUIRED_ATTENDANCE_SECONDS / 60;
-    const isUnlocked = verifiedMinutes >= REQUIRED_ATTENDANCE_SECONDS / 60 && randomChecksPassed >= 2;
+    const minutesMet = verifiedMinutes >= requiredMinutes;
+    const checksMet = randomChecksPassed >= 2;
+    const isUnlocked = minutesMet && checksMet;
+    const waitingForVerification = attendanceCountdownSeconds === 0 && !minutesMet;
+    const elapsedFraction = 1 - attendanceCountdownSeconds / REQUIRED_ATTENDANCE_SECONDS;
+    const progress = isUnlocked ? 1 : Math.max(0, Math.min(1, Math.max(elapsedFraction, verifiedMinutes / requiredMinutes)));
+    const radius = Number(radiusLabel) || 100;
+    const distance = Math.max(0, Math.round(Number(liveMetrics.distanceMeters) || 0));
+    const inRange = liveMetrics.withinRange !== false && distance <= radius;
+    const ringCircumference = 2 * Math.PI * 52;
+    const trackingLabel = {
+      active: 'Background tracking on',
+      'needs-location': 'Turn on location',
+      failed: 'Keep this screen open',
+      stopped: 'Background tracking stopped',
+    }[backgroundTrackingState] || 'Starting background tracking…';
 
     return (
-      <div className="glass-card" style={{ maxWidth: '480px', margin: '40px auto', padding: '28px', textAlign: 'center' }}>
-        <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-          <span className="badge badge-attended">CONTINUOUS GPS LOCK ACTIVE</span>
-          <span className="badge" style={{ background: isOnline ? '#dcfce7' : '#fef3c7', color: isOnline ? '#15803d' : '#b45309' }}>
-            {isOnline ? <><Wifi size={12} style={{ verticalAlign: 'middle' }} /> Online</> : <><WifiOff size={12} style={{ verticalAlign: 'middle' }} /> Offline Queue ({queuedCount})</>}
-          </span>
-          {isAndroidApp && (
-            <span className="badge" style={{ background: backgroundTrackingState === 'active' ? '#dcfce7' : backgroundTrackingState === 'failed' ? '#fee2e2' : '#fef3c7', color: backgroundTrackingState === 'active' ? '#15803d' : backgroundTrackingState === 'failed' ? '#b91c1c' : '#b45309' }}>
-              {backgroundTrackingState === 'active' ? 'Android background tracking active' : backgroundTrackingState === 'needs-location' ? 'Turn on location to resume checks' : backgroundTrackingState === 'failed' ? 'Background tracking unavailable' : backgroundTrackingState === 'stopped' ? 'Background tracking stopped' : 'Starting background tracking…'}
+      <main className="student-shell">
+        {renderSteps()}
+        <section className="student-card">
+          <div className="student-chip-row">
+            <span className={`student-chip ${inRange ? 'is-good' : 'is-warn'}`}><MapPin size={14} />{inRange ? 'In range' : 'Outside range'}</span>
+            <span className={`student-chip ${isOnline ? 'is-good' : 'is-warn'}`}>
+              {isOnline ? <><Wifi size={14} />Online</> : <><WifiOff size={14} />Offline{queuedCount ? ` · ${queuedCount} saved` : ''}</>}
             </span>
+            {isAndroidApp && (
+              <span className={`student-chip ${backgroundTrackingState === 'active' ? 'is-good' : 'is-warn'}`}><ShieldCheck size={14} />{trackingLabel}</span>
+            )}
+          </div>
+
+          <h2 className="student-title">You’re checked in, {String(checkedInRecord.studentName || '').split(' ')[0] || 'student'}</h2>
+          <p className="student-subtitle">Keep this page open and stay in the classroom. You can confirm attendance once both steps below are done.</p>
+
+          {isAndroidApp && backgroundTrackingMessage && (
+            <p className={`student-note ${backgroundTrackingState === 'needs-location' ? 'is-warn' : ''}`} role="status">{backgroundTrackingMessage}</p>
           )}
-        </div>
 
-        {isAndroidApp && backgroundTrackingMessage && (
-          <div role={'status'} style={{ background: backgroundTrackingState === 'needs-location' ? '#fef3c7' : '#eff6ff', color: backgroundTrackingState === 'needs-location' ? '#92400e' : '#1e3a5f', borderRadius: '10px', padding: '10px', marginBottom: '14px', fontSize: '0.84rem' }}>
-            {backgroundTrackingMessage}
-          </div>
-        )}
-
-        <CheckCircle2 size={40} color="#16a34a" style={{ marginBottom: '8px' }} />
-        <h2 style={{ margin: '0 0 8px', color: '#0c4a6e', fontSize: '1.2rem' }}>{checkedInRecord.message}</h2>
-        <p style={{ margin: '0 0 16px', color: '#475569', fontSize: '0.92rem' }}>
-          Student: <strong>{checkedInRecord.studentName}</strong>
-        </p>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '16px' }}>
-          <div style={{ background: '#e0f2fe', padding: '12px', borderRadius: '12px' }}>
-            <div style={{ fontSize: '0.78rem', color: '#0369a1', fontWeight: 700 }}>
-              <Lock size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
-              {isUnlocked ? 'Attendance Requirements Met' : waitingForChecks ? 'Scheduled GPS Checks' : waitingForVerification ? 'Verified In-Range Time' : '50-Minute Attendance Timer'}
-            </div>
-            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0c4a6e', marginTop: '4px' }}>
-              {isUnlocked ? 'READY' : waitingForChecks ? `${randomChecksPassed}/2 PASSED` : waitingForVerification ? `${Math.min(50, verifiedMinutes)}/50 MIN` : formatCountdown(attendanceCountdownSeconds)}
-            </div>
-            {!isUnlocked && !waitingForChecks && !waitingForVerification && <div style={{ fontSize: '0.68rem', color: '#42728a', marginTop: '3px' }}>Continues from check-in time while offline.</div>}
-          </div>
-
-          <div style={{ background: '#f0f9ff', padding: '12px', borderRadius: '12px', border: '1px solid #bae6fd' }}>
-            <div style={{ fontSize: '0.78rem', color: '#0369a1', fontWeight: 700 }}>
-              <Clock size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
-              Class Session Timer
-            </div>
-            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0c4a6e', marginTop: '4px' }}>
-              {formatCountdown(sessionRemainingSeconds)}
+          <div className="student-progress">
+            <svg viewBox="0 0 120 120" className="student-ring" aria-hidden="true">
+              <circle cx="60" cy="60" r="52" className="student-ring-track" />
+              <circle cx="60" cy="60" r="52" className={`student-ring-fill ${isUnlocked ? 'is-done' : ''}`}
+                strokeDasharray={ringCircumference} strokeDashoffset={ringCircumference * (1 - progress)} />
+            </svg>
+            <div className="student-progress-label" aria-live="polite">
+              {isUnlocked
+                ? <><CheckCircle2 size={26} /><strong>Ready</strong></>
+                : waitingForVerification
+                  ? <><strong>{Math.min(requiredMinutes, Math.floor(verifiedMinutes))}/{requiredMinutes}</strong><small>verified minutes</small></>
+                  : minutesMet
+                    ? <><strong>{randomChecksPassed}/2</strong><small>checks passed</small></>
+                    : <><strong>{formatCountdown(attendanceCountdownSeconds).replace(/^00:/, '')}</strong><small>until {requiredMinutes} min</small></>}
             </div>
           </div>
-        </div>
 
-        <div style={{ background: '#f8fafc', border: '1px solid #bae6fd', padding: '10px', borderRadius: '10px', fontSize: '0.84rem', color: '#334155', marginBottom: '16px' }}>
-          Verified In-Range Time: <strong>{verifiedMinutes} mins</strong> • Location checks: <strong>{randomChecksPassed}/2</strong> • Distance: <strong>{liveMetrics.distanceMeters}m</strong> / {radiusLabel}m max
-          {queuedCount > 0 && (
-            <div style={{ color: '#b45309', marginTop: '4px', fontWeight: 600 }}>
-              {queuedCount} offline GPS ping(s) queued — will auto-sync immediately upon reconnection.
+          <ul className="student-checklist">
+            <li className={minutesMet ? 'is-done' : ''}>
+              <span>{minutesMet ? <CheckCircle2 size={19} /> : <Clock size={19} />}</span>
+              <div><strong>{requiredMinutes} minutes in class</strong><small>{Math.min(requiredMinutes, Math.floor(verifiedMinutes))} of {requiredMinutes} verified{waitingForVerification ? ' · waiting for location updates' : ''}</small></div>
+            </li>
+            <li className={checksMet ? 'is-done' : ''}>
+              <span>{checksMet ? <CheckCircle2 size={19} /> : <LocateFixed size={19} />}</span>
+              <div><strong>2 surprise location checks</strong><small>{randomChecksPassed} of 2 passed · they happen automatically</small></div>
+            </li>
+          </ul>
+
+          <div className="student-distance">
+            <div><span>Distance from class</span><strong>{distance} m <small>of {radius} m allowed</small></strong></div>
+            <div className="student-distance-bar" role="meter" aria-valuemin={0} aria-valuemax={radius} aria-valuenow={Math.min(distance, radius)} aria-label="Distance from classroom">
+              <i className={inRange ? '' : 'is-warn'} style={{ width: `${Math.min(100, (distance / radius) * 100)}%` }} />
             </div>
-          )}
-        </div>
-
-        {formError && (
-          <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '10px', borderRadius: '8px', marginBottom: '12px', fontSize: '0.86rem' }}>
-            {formError}
           </div>
-        )}
 
-        <button
-          className="btn-primary"
-          style={{ width: '100%' }}
-          disabled={!isUnlocked}
-          onClick={handleManualCheckout}
-        >
-          {isUnlocked
-            ? 'Confirm Attendance & Log Out'
-            : waitingForChecks
-              ? `Waiting for scheduled location checks (${randomChecksPassed}/2)`
-              : waitingForVerification
-                ? `Waiting for GPS verification (${Math.floor(verifiedMinutes)}/50 verified mins)`
-                : `Locked Until 50 Mins Lapse (${formatCountdown(attendanceCountdownSeconds)})`}
-        </button>
-      </div>
+          <div className="student-meta">
+            <span><Clock size={15} />Class ends in <strong>{formatCountdown(sessionRemainingSeconds)}</strong></span>
+            {queuedCount > 0 && <span className="is-warn"><WifiOff size={15} />{queuedCount} location update{queuedCount === 1 ? '' : 's'} will sync when you’re back online</span>}
+          </div>
+
+          {formError && <p className="student-error" role="alert">{formError}</p>}
+
+          <button type="button" className="student-primary" disabled={!isUnlocked || confirmingCheckout} onClick={handleManualCheckout}>
+            {confirmingCheckout ? <><LocateFixed size={18} />Confirming your location…</>
+              : isUnlocked ? <><LogOut size={18} />Confirm attendance &amp; finish</> : <><Lock size={17} />Unlocks when both steps are done</>}
+          </button>
+        </section>
+      </main>
     );
   }
 
+  if (!sessionInfo) {
+    return (
+      <main className="student-shell">
+        {renderSteps(0)}
+        <section className="student-card student-center is-error" role="alert">
+          <span className="student-hero-icon is-error"><AlertTriangle size={30} /></span>
+          <h2>Couldn’t load this class</h2>
+          <p>Check your internet connection and try again.</p>
+          <button type="button" className="student-primary" onClick={() => window.location.reload()}><RefreshCw size={18} />Try again</button>
+        </section>
+      </main>
+    );
+  }
+
+  const canSubmit = !submitting && (!isFirstTime || (studentOtpSent && studentOtpCode.length === 6));
+
   return (
-    <div className="glass-card" style={{ maxWidth: '460px', margin: '40px auto', padding: '28px' }}>
-      <span className="badge badge-attended">Within Range ({sessionInfo.distanceMeters}m / {sessionInfo.radiusMeters ?? radiusLabel}m max)</span>
-      <h2 style={{ margin: '10px 0 4px', color: '#0c4a6e' }}>{sessionInfo.courseName} ({sessionInfo.className})</h2>
-      <p style={{ margin: '0 0 18px', color: '#475569', fontSize: '0.88rem' }}>Session Timer: <strong>{formatCountdown(sessionRemainingSeconds)}</strong></p>
-      {!isAndroidApp && /Android/i.test(navigator.userAgent) && (
-        <div style={{ margin: '0 0 18px', padding: '12px', border: '1px solid #bfdbfe', borderRadius: '10px', background: '#eff6ff', color: '#1e3a5f', fontSize: '0.88rem' }}>
-          For location checks while you switch apps, open this session in the ZEDCLASS Android app.{' '}
-          <a href={`zedclass://session?token=${encodeURIComponent(sessionToken)}`} style={{ color: '#245ee6', fontWeight: 700 }}>Open in Android app</a>
-        </div>
-      )}
-
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '18px' }}>
-        <button type="button" className={!isFirstTime ? 'btn-primary' : 'btn-secondary'} style={{ flex: 1 }} onClick={() => setIsFirstTime(false)}>Returning Student</button>
-        <button type="button" className={isFirstTime ? 'btn-primary' : 'btn-secondary'} style={{ flex: 1 }} onClick={() => setIsFirstTime(true)}>First-Time Registration</button>
-      </div>
-
-      {formError && <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '10px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.88rem' }}>{formError}</div>}
-
-      <form onSubmit={handleStudentSubmit} autoComplete="on" style={{ display: 'grid', gap: '14px' }}>
-        {isFirstTime && (
-          <div>
-            <label htmlFor="student-fullname" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Full Name</label>
-            <input id="student-fullname" name="name" autoComplete="name" className="input-field" placeholder="Enter your full name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
-          </div>
-        )}
+    <main className="student-shell">
+      {renderSteps()}
+      <section className="student-class-banner">
         <div>
-          <label htmlFor="student-id" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Unique Student ID</label>
-          <input id="student-id" name="username" autoComplete="username" className="input-field" placeholder="e.g., 202145892" value={studentId} onChange={(e) => setStudentId(e.target.value)} required />
+          <small>Checking in to</small>
+          <h2>{sessionInfo.courseName}</h2>
+          <p>{sessionInfo.className}</p>
         </div>
-        <div>
-          <label htmlFor="student-pin" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>{isFirstTime ? 'Create a PIN' : 'PIN'} (up to 6 letters or numbers)</label>
-          <input id="student-pin" name="password" type="password" autoComplete={isFirstTime ? 'new-password' : 'current-password'} maxLength={6} className="input-field" placeholder="Up to 6 characters" value={pin} onChange={(e) => setPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} required />
+        <div className="student-banner-side">
+          <span className="student-chip is-good"><MapPin size={14} />{Math.round(sessionInfo.distanceMeters)} m away · in range</span>
+          <span className="student-banner-timer"><Clock size={14} />Class ends in {formatCountdown(sessionRemainingSeconds)}</span>
         </div>
-        {isFirstTime && (
-          <div>
-            <label htmlFor="student-recovery-email" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Recovery email</label>
-            <input id="student-recovery-email" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} required />
-            <button type="button" className="btn-secondary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_REGISTER')}>
-              {studentActionLoading ? 'Sending code…' : studentOtpSent ? 'Send another code' : 'Verify email and send code'}
-            </button>
-            {studentOtpSent && (
-              <div style={{ marginTop: '10px' }}>
-                <label htmlFor="student-email-code" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>6-digit email code</label>
-                <input id="student-email-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
-              </div>
-            )}
-          </div>
+      </section>
+
+      <section className="student-card">
+        {!isAndroidApp && /Android/i.test(navigator.userAgent) && (
+          <p className="student-note">
+            Tip: the ZEDCLASS Android app keeps location checks running when you switch apps.{' '}
+            <a href={`zedclass://session?token=${encodeURIComponent(sessionToken)}`}>Open in the app</a>
+          </p>
         )}
-        {!isFirstTime && (
-          <details style={{ border: '1px solid #dbe6f3', borderRadius: '10px', padding: '12px' }}>
-            <summary style={{ cursor: 'pointer', color: '#245ee6', fontWeight: 700 }}>Add or update recovery email</summary>
-            <p style={{ color: '#60758f', fontSize: '0.82rem', margin: '9px 0' }}>This requires your current PIN. Students with older accounts can add an email here before they need PIN recovery.</p>
-            <label htmlFor="student-recovery-email" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>Recovery email</label>
-            <input id="student-recovery-email" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} />
-            <button type="button" className="btn-secondary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_RECOVERY_EMAIL')}>
-              {studentActionLoading ? 'Sending code…' : studentOtpSent ? 'Send another code' : 'Send verification code'}
-            </button>
-            {studentOtpSent && (
-              <div style={{ marginTop: '10px' }}>
-                <label htmlFor="student-email-code" style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>6-digit email code</label>
-                <input id="student-email-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
-                <button type="button" className="btn-primary" style={{ width: '100%', marginTop: '8px' }} disabled={studentActionLoading || studentOtpCode.length !== 6} onClick={verifyStudentRecoveryEmail}>Verify and save email</button>
-              </div>
-            )}
-          </details>
-        )}
-        {studentActionMessage && <div role="status" style={{ color: '#176c59', background: '#eaf8f3', borderRadius: '8px', padding: '9px', fontSize: '0.84rem' }}>{studentActionMessage}</div>}
-        {studentActionError && <div role="alert" style={{ color: '#a12835', background: '#fff0f1', borderRadius: '8px', padding: '9px', fontSize: '0.84rem' }}>{studentActionError}</div>}
-        <button type="submit" className="btn-primary" disabled={submitting || (isFirstTime && (!studentOtpSent || studentOtpCode.length !== 6))}>{submitting ? 'Verifying...' : isFirstTime ? 'Register & Check In' : 'Log In & Mark Attending'}</button>
-        {!isFirstTime && (
-          <button type="button" className="btn-secondary" style={{ width: '100%' }} onClick={() => { setShowPinRecovery((value) => !value); setStudentActionError(''); setStudentActionMessage(''); }}>
-            {showPinRecovery ? 'Close PIN recovery' : 'Forgot your PIN?'}
+
+        <div className="student-segmented" role="tablist" aria-label="Account type">
+          <button type="button" role="tab" aria-selected={!isFirstTime} className={!isFirstTime ? 'is-selected' : ''} onClick={() => { setIsFirstTime(false); setFormError(''); }}>
+            <UserRound size={17} />Returning student
           </button>
+          <button type="button" role="tab" aria-selected={isFirstTime} className={isFirstTime ? 'is-selected' : ''} onClick={() => { setIsFirstTime(true); setShowPinRecovery(false); setFormError(''); }}>
+            <UserPlus size={17} />New student
+          </button>
+        </div>
+
+        {formError && <p className="student-error" role="alert">{formError}</p>}
+
+        <form onSubmit={handleStudentSubmit} autoComplete="on" className="student-form">
+          {isFirstTime && (
+            <label className="student-field">
+              <span>Full name</span>
+              <input id="student-fullname" name="name" autoComplete="name" className="input-field" placeholder="As it appears on your student card" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            </label>
+          )}
+          <label className="student-field">
+            <span>Student ID</span>
+            <input id="student-id" name="username" autoComplete="username" inputMode="text" className="input-field" placeholder="e.g. 202145892" value={studentId} onChange={(e) => setStudentId(e.target.value)} required />
+          </label>
+          <label className="student-field">
+            <span>{isFirstTime ? 'Create a PIN' : 'PIN'}</span>
+            <input id="student-pin" name="password" type="password" autoComplete={isFirstTime ? 'new-password' : 'current-password'} maxLength={6} className="input-field" placeholder="Up to 6 letters or numbers" value={pin} onChange={(e) => setPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} required />
+            {isFirstTime && <small>You’ll use this PIN every time you check in.</small>}
+          </label>
+
+          {isFirstTime && (
+            <div className="student-subflow" role="group" aria-labelledby="recovery-email-label">
+              <div className="student-subflow-title" id="recovery-email-label"><strong>Recovery email</strong><small>So you can reset a forgotten PIN</small></div>
+              <div className="student-inline">
+                <input id="student-recovery-email" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} required aria-label="Recovery email" />
+                <button type="button" className="student-secondary" disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_REGISTER')}>
+                  {studentActionLoading ? 'Sending…' : studentOtpSent ? 'Resend' : 'Send code'}
+                </button>
+              </div>
+              {studentOtpSent && (
+                <label className="student-field">
+                  <span>6-digit code from your email</span>
+                  <input id="student-email-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field student-code" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
+                </label>
+              )}
+              {!studentOtpSent && <small className="student-hint">Send yourself a code first — you’ll need it to finish registering.</small>}
+            </div>
+          )}
+
+          {studentActionMessage && <p className="student-success" role="status">{studentActionMessage}</p>}
+          {studentActionError && <p className="student-error" role="alert">{studentActionError}</p>}
+
+          <button type="submit" className="student-primary" disabled={!canSubmit}>
+            {submitting ? 'Checking you in…' : isFirstTime ? <><UserPlus size={18} />Register &amp; check in</> : <><CheckCircle2 size={18} />Check in</>}
+          </button>
+        </form>
+
+        {!isFirstTime && (
+          <div className="student-links">
+            <button type="button" className="student-link" onClick={() => { setShowPinRecovery((value) => !value); setStudentActionError(''); setStudentActionMessage(''); }}>
+              <KeyRound size={15} />{showPinRecovery ? 'Close PIN reset' : 'Forgot your PIN?'}
+            </button>
+          </div>
         )}
+
         {showPinRecovery && !isFirstTime && (
-          <section style={{ border: '1px solid #dbe6f3', borderRadius: '12px', padding: '14px', display: 'grid', gap: '10px' }}>
-            <strong style={{ color: '#19365c' }}>Reset your check-in PIN</strong>
-            <p style={{ margin: 0, color: '#60758f', fontSize: '0.84rem' }}>We send the code to the verified recovery email saved on your student account.</p>
-            <input aria-label="Student ID or recovery email" autoComplete="username" className="input-field" placeholder="Student ID or recovery email" value={pinRecoveryIdentifier} onChange={(e) => { setPinRecoveryIdentifier(e.target.value); setPinRecoveryCodeSent(false); }} />
-            <button type="button" className="btn-secondary" disabled={studentActionLoading} onClick={sendPinRecoveryCode}>{studentActionLoading ? 'Sending code…' : 'Email me a reset code'}</button>
+          <section className="student-subflow" aria-labelledby="pin-reset-title">
+            <h3 id="pin-reset-title">Reset your PIN</h3>
+            <p className="student-hint">We’ll email a code to the recovery email on your account.</p>
+            <div className="student-inline">
+              <input aria-label="Student ID or recovery email" autoComplete="username" className="input-field" placeholder="Student ID or recovery email" value={pinRecoveryIdentifier} onChange={(e) => { setPinRecoveryIdentifier(e.target.value); setPinRecoveryCodeSent(false); }} />
+              <button type="button" className="student-secondary" disabled={studentActionLoading} onClick={sendPinRecoveryCode}>{studentActionLoading ? 'Sending…' : 'Email code'}</button>
+            </div>
             {pinRecoveryCodeSent && (
               <>
-                <input aria-label="6-digit reset code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field" placeholder="6-digit email code" value={pinRecoveryCode} onChange={(e) => setPinRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
-                <input aria-label="New check-in PIN" type="password" autoComplete="new-password" maxLength={6} className="input-field" placeholder="New PIN (up to 6 letters/numbers)" value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} />
-                <button type="button" className="btn-primary" disabled={studentActionLoading || pinRecoveryCode.length !== 6 || newPin.length < 1} onClick={resetStudentPin}>{studentActionLoading ? 'Updating PIN…' : 'Reset PIN'}</button>
+                <input aria-label="6-digit reset code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field student-code" placeholder="6-digit code" value={pinRecoveryCode} onChange={(e) => setPinRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                <input aria-label="New PIN" type="password" autoComplete="new-password" maxLength={6} className="input-field" placeholder="New PIN (up to 6 letters or numbers)" value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 6))} />
+                <button type="button" className="student-primary" disabled={studentActionLoading || pinRecoveryCode.length !== 6 || newPin.length < 1} onClick={resetStudentPin}>{studentActionLoading ? 'Updating…' : 'Save new PIN'}</button>
               </>
             )}
           </section>
         )}
-      </form>
-    </div>
+
+        {!isFirstTime && (
+          <details className="student-subflow student-details">
+            <summary>Add or change your recovery email</summary>
+            <p className="student-hint">Enter your Student ID and current PIN above first.</p>
+            <div className="student-inline">
+              <input id="student-recovery-email-update" name="email" type="email" autoComplete="email" className="input-field" placeholder="you@example.com" value={studentEmail} onChange={(e) => { setStudentEmail(e.target.value); setStudentOtpSent(false); }} aria-label="Recovery email" />
+              <button type="button" className="student-secondary" disabled={studentActionLoading} onClick={() => sendStudentEmailCode('STUDENT_RECOVERY_EMAIL')}>{studentActionLoading ? 'Sending…' : studentOtpSent ? 'Resend' : 'Send code'}</button>
+            </div>
+            {studentOtpSent && (
+              <div className="student-inline">
+                <input id="student-email-code-update" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="input-field student-code" placeholder="000000" value={studentOtpCode} onChange={(e) => setStudentOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="6-digit email code" />
+                <button type="button" className="student-secondary" disabled={studentActionLoading || studentOtpCode.length !== 6} onClick={verifyStudentRecoveryEmail}>Verify</button>
+              </div>
+            )}
+          </details>
+        )}
+      </section>
+      <p className="student-privacy"><ShieldCheck size={14} />Your location is only used to confirm your attendance during this class.</p>
+    </main>
   );
 }

@@ -187,11 +187,11 @@ export default function App() {
 
   if (isStudentRoute) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+      <div className="student-page">
         <div>
-          <header style={{ textAlign: 'center', paddingTop: '24px' }}>
-            <h1 style={{ margin: 0, color: '#0369a1', letterSpacing: '1px' }}>ZEDCLASS</h1>
-            <p style={{ margin: '4px 0 0', color: '#0284c7', fontSize: '0.88rem', fontWeight: 600 }}>Geofenced Student Attendance Portal</p>
+          <header className="student-topbar">
+            <span className="student-brand">ZED<span>CLASS</span></span>
+            <span className="student-topbar-label">Student check-in</span>
           </header>
           <StudentPortal sessionToken={studentToken} />
         </div>
