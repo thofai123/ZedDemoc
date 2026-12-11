@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Only needed so `prisma generate` can load prisma.config.ts; no database is used by the tests.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install backend
+        run: npm --prefix backend ci
+      - name: Backend tests
+        run: npm --prefix backend test
+      - name: Install frontend
+        run: npm --prefix frontend ci
+      - name: Frontend tests
+        run: npm --prefix frontend test
+      - name: Frontend production build
+        run: npm --prefix frontend run build
