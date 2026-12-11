@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { ZipArchive } = require('archiver'); // archiver v8 API
 const prisma = require('../config/db');
+const { ATTENDANCE_PERCENT, DEFAULT_SESSION_MINUTES, requiredMinutes, sessionMinutes } = require('./attendanceRule');
 
 // Haversine formula: exact distance in meters between two GPS coordinates
 function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
@@ -29,7 +30,9 @@ function csvCell(value) {
   return '"' + String(value === null || value === undefined ? '' : value).replace(/"/g, '""') + '"';
 }
 
-function summarizeAttendanceRecords(records = []) {
+// fullMinutes = class length; a record may carry its own sessionMinutes when records span sessions.
+function summarizeAttendanceRecords(records = [], fullMinutes = DEFAULT_SESSION_MINUTES) {
+  const lengthOf = (record) => record.sessionMinutes || fullMinutes;
   const attended = records.filter((record) => record.status === 'ATTENDED');
   const totalMinutesInRange = records.reduce((sum, record) => sum + (record.totalMinutesInRange || 0), 0);
   return {
@@ -40,8 +43,10 @@ function summarizeAttendanceRecords(records = []) {
     averageMinutesInRange: records.length ? Math.round(totalMinutesInRange / records.length) : 0,
     totalMinutesInRange,
     briefOutOfRangeExits: records.filter((record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15).length,
-    completed50To59Minutes: attended.filter((record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60).length,
-    completed60Minutes: attended.filter((record) => record.totalMinutesInRange >= 60).length,
+    stayedFullClass: attended.filter((record) => record.totalMinutesInRange >= lengthOf(record)).length,
+    metRuleLeftEarly: attended.filter((record) => record.totalMinutesInRange >= requiredMinutes(lengthOf(record)) && record.totalMinutesInRange < lengthOf(record)).length,
+    belowRule: records.filter((record) => record.status !== 'ATTENDING' && record.totalMinutesInRange < requiredMinutes(lengthOf(record))).length,
+    attendancePercentRule: ATTENDANCE_PERCENT,
     manualEdits: records.filter((record) => record.manualLecturerEdit).length,
     randomChecksPassed: records.reduce((sum, record) => sum + (record.randomChecksPassed || 0), 0),
   };
@@ -125,7 +130,7 @@ async function archiveSessionToZip(sessionId, { force = false } = {}) {
       startedAt: session.startedAt,
       endedAt: session.expiresAt,
       durationMinutes: Math.max(0, Math.round((end.getTime() - started.getTime()) / 60000)),
-      insights: summarizeAttendanceRecords(session.records),
+      insights: summarizeAttendanceRecords(session.records, sessionMinutes(session)),
       records: session.records.map(({ student, ...record }) => ({
         id: record.id,
         status: record.status,

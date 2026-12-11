@@ -1,6 +1,9 @@
 const prisma = require('../config/db');
+const { requiredMinutes, REQUIRED_RANDOM_CHECKS } = require('./attendanceRule');
 
 async function finalizeSessionRecords(sessionId, endTime = new Date()) {
+  const session = await prisma.attendanceSession.findUnique({ where: { id: sessionId }, select: { startedAt: true, expiresAt: true } });
+  const needed = requiredMinutes(session);
   const records = await prisma.attendanceRecord.findMany({ where: { sessionId } });
   for (const rec of records) {
     if (rec.status === 'ATTENDING') {
@@ -14,7 +17,7 @@ async function finalizeSessionRecords(sessionId, endTime = new Date()) {
         where: { id: rec.id },
         data: {
           totalMinutesInRange: finalMins,
-          status: finalMins >= 50 && rec.randomChecksPassed >= 2 ? 'ATTENDED' : 'ABSENT',
+          status: finalMins >= needed && rec.randomChecksPassed >= REQUIRED_RANDOM_CHECKS ? 'ATTENDED' : 'ABSENT',
           checkOutTime: rec.checkOutTime || endTime,
         },
       });

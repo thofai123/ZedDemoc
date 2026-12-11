@@ -8,6 +8,8 @@ const { archiveSessionToZip, summarizeAttendanceRecords } = require('../utils/he
 const { finalizeSessionRecords } = require('../utils/finalize');
 const { DEFAULT_RADIUS, normalizeRadius, DEFAULT_DURATION, normalizeDuration } = require('../utils/geofence');
 
+const { sessionMinutes } = require('../utils/attendanceRule');
+
 const router = express.Router();
 
 function normalizeManualAttendanceMark(mark) {
@@ -28,19 +30,21 @@ async function upsertManualAttendanceRecord(sessionId, mark) {
   }
 
   const markedAt = new Date();
+  const session = await prisma.attendanceSession.findUnique({ where: { id: sessionId }, select: { startedAt: true, expiresAt: true } });
+  const fullMinutes = sessionMinutes(session);
   return prisma.attendanceRecord.upsert({
     where: { sessionId_studentId: { sessionId, studentId: student.id } },
     update: {
       status: mark.status,
       manualLecturerEdit: true,
-      totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+      totalMinutesInRange: mark.status === 'ATTENDED' ? fullMinutes : 0,
       checkOutTime: mark.status === 'ATTENDED' ? markedAt : null,
     },
     create: {
       sessionId,
       studentId: student.id,
       status: mark.status,
-      totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+      totalMinutesInRange: mark.status === 'ATTENDED' ? fullMinutes : 0,
       manualLecturerEdit: true,
       checkInTime: markedAt,
       lastPingTime: markedAt,
@@ -407,7 +411,7 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
       startedAt: s.startedAt,
       endedAt: s.expiresAt,
       durationMinutes: Math.max(0, Math.round((ended.getTime() - started.getTime()) / 60000)),
-      insights: summarizeAttendanceRecords(s.records),
+      insights: summarizeAttendanceRecords(s.records, sessionMinutes(s)),
       records: safeRecords,
     }, null, 2), {
       name: 'session-metadata.json',

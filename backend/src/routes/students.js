@@ -24,6 +24,7 @@ function isValidCoordinatePair(lat, lng) {
 }
 
 const { emailCodeLimiter, studentAttemptLimiter } = require('../middleware/rateLimit');
+const { requiredMinutes, sessionMinutes, REQUIRED_RANDOM_CHECKS, ATTENDANCE_PERCENT } = require('../utils/attendanceRule');
 const router = express.Router();
 
 function cleanEmail(value) {
@@ -368,7 +369,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
   }
 
   let checkOutTime = record.checkOutTime;
-  if (status === 'ATTENDING' && totalMinutesInRange >= 60 && randomChecksPassed >= 2) {
+  if (status === 'ATTENDING' && totalMinutesInRange >= sessionMinutes(record.session) && randomChecksPassed >= REQUIRED_RANDOM_CHECKS) {
     status = 'ATTENDED';
     checkOutTime = eventTime;
   }
@@ -398,6 +399,8 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
     minutesOutOfRange,
     randomChecksPassed,
     nextRandomCheckAt,
+    requiredMinutes: requiredMinutes(record.session),
+    sessionMinutes: sessionMinutes(record.session),
   };
 }
 
@@ -437,6 +440,8 @@ router.get('/session/:sessionToken', async (req, res) => {
       radiusMeters: session.radiusMeters,
       remainingSeconds: Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000)),
       expiresAt: session.expiresAt,
+      requiredMinutes: requiredMinutes(session),
+      sessionMinutes: sessionMinutes(session),
     });
   } catch (err) {
     res.status(500).json({ error: `Failed to validate QR session: ${err.message}` });
@@ -589,6 +594,8 @@ router.post('/checkin', studentAttemptLimiter, async (req, res) => {
       radiusMeters: session.radiusMeters,
       remainingSeconds: Math.max(0, Math.floor((new Date(session.expiresAt) - now) / 1000)),
       expiresAt: session.expiresAt,
+      requiredMinutes: requiredMinutes(session),
+      sessionMinutes: sessionMinutes(session),
     });
   } catch (err) {
     res.status(500).json({ error: `Student check-in failed: ${err.message}` });
@@ -665,7 +672,7 @@ router.post('/checkout', async (req, res) => {
       return res.status(403).json({ error: `You must be within ${record.session.radiusMeters}m of the lecturer to confirm attendance.` });
     }
 
-    if ((record.randomChecksPassed || 0) < 2) {
+    if ((record.randomChecksPassed || 0) < REQUIRED_RANDOM_CHECKS) {
       return res.status(400).json({
         error: `Two successful scheduled location checks are required (currently ${record.randomChecksPassed || 0}/2).`,
       });
@@ -676,9 +683,10 @@ router.post('/checkout', async (req, res) => {
     const tailMins = Math.max(0, Math.floor((now.getTime() - lastPingMs) / 60000));
     const effectiveMinutesInRange = record.totalMinutesInRange + (tailMins <= 5 ? tailMins : 0);
 
-    if (effectiveMinutesInRange < 50) {
+    const needed = requiredMinutes(record.session);
+    if (effectiveMinutesInRange < needed) {
       return res.status(400).json({
-        error: `Minimum 50 verified minutes in range required (currently ${effectiveMinutesInRange} mins).`,
+        error: `You need ${needed} verified minutes in range (${ATTENDANCE_PERCENT}% of the class). You have ${effectiveMinutesInRange} so far.`,
       });
     }
 

@@ -86,7 +86,7 @@ export default function DashboardDetailModal({
                     <div><strong>{summary.absent || 0}</strong><span>Absences</span></div>
                     <div><strong>{summary.currentlyAttending || 0}</strong><span>Currently attending</span></div>
                     <div><strong>{summary.briefOutOfRangeExits || 0}</strong><span>Brief out-of-range exits</span></div>
-                    <div><strong>{(summary.completed50To59Minutes || 0) + (summary.completed60Minutes || 0)}</strong><span>50–60 minute completions</span></div>
+                    <div><strong>{summary.stayedFullClass ?? 0}</strong><span>Stayed the whole class</span></div>
                   </div>
                   <button type="button" className="workspace-text-button" onClick={() => onOpenHistory('checkins')}>View student attendance details <ArrowRight size={16} /></button>
                 </div>
@@ -108,7 +108,7 @@ export default function DashboardDetailModal({
                         <div><strong>{courseMetrics.attendanceInsights?.averageMinutesInRange ?? 0}</strong><span>Average student minutes</span></div>
                         <div><strong>{courseMetrics.attendanceInsights?.absent ?? 0}</strong><span>Absences</span></div>
                         <div><strong>{courseMetrics.attendanceInsights?.briefOutOfRangeExits ?? 0}</strong><span>Brief exits under 15 min</span></div>
-                        <div><strong>{(courseMetrics.attendanceInsights?.completed50To59Minutes ?? 0) + (courseMetrics.attendanceInsights?.completed60Minutes ?? 0)}</strong><span>50–60 minute completions</span></div>
+                        <div><strong>{courseMetrics.attendanceInsights?.stayedFullClass ?? 0}</strong><span>Stayed the whole class</span></div>
                       </div>
                       <CourseStudents
                         token={token}

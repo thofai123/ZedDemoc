@@ -10,6 +10,7 @@ require('dotenv').config();
 const prisma = require('./config/db');
 const { archiveSessionToZip, getZambianCalendarYear } = require('./utils/helpers');
 const { finalizeSessionRecords } = require('./utils/finalize');
+const { sessionMinutes, REQUIRED_RANDOM_CHECKS } = require('./utils/attendanceRule');
 const { isEmailDeliveryConfigured, emailProviderName } = require('./utils/otpEmail');
 
 const authRoutes = require('./routes/auth');
@@ -121,9 +122,10 @@ cron.schedule('* * * * *', async () => {
         console.error(`Archive retry failed for session ${session.id}:`, err.message);
       }
     }
-    // 2. Enforce out-of-range absence and 60-minute completion after two successful random checks
+    // 2. Enforce out-of-range absence, and complete students who have been in range for the whole class
     const activeRecords = await prisma.attendanceRecord.findMany({
       where: { status: 'ATTENDING', session: { isActive: true } },
+      include: { session: { select: { startedAt: true, expiresAt: true } } },
     });
 
     for (const rec of activeRecords) {
@@ -132,7 +134,7 @@ cron.schedule('* * * * *', async () => {
           where: { id: rec.id },
           data: { status: 'ABSENT' },
         });
-      } else if (rec.totalMinutesInRange >= 60 && rec.randomChecksPassed >= 2) {
+      } else if (rec.totalMinutesInRange >= sessionMinutes(rec.session) && rec.randomChecksPassed >= REQUIRED_RANDOM_CHECKS) {
         await prisma.attendanceRecord.update({
           where: { id: rec.id },
           data: { status: 'ATTENDED', checkOutTime: now },

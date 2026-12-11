@@ -7,9 +7,16 @@ import {
 import AttendanceTracking from '../native/attendanceTracking';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 
-const REQUIRED_ATTENDANCE_SECONDS = 50 * 60;
+// Fallback only: the server sends requiredMinutes (80% of the class length).
+const DEFAULT_REQUIRED_MINUTES = 48;
+
+function requiredMinutesFor(record) {
+  const value = Number(record?.requiredMinutes);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_REQUIRED_MINUTES;
+}
 
 function getAttendanceCountdownSeconds(record, nowMs = Date.now()) {
+  const REQUIRED_ATTENDANCE_SECONDS = requiredMinutesFor(record) * 60;
   const checkInMs = record?.checkInTime ? new Date(record.checkInTime).getTime() : NaN;
   if (Number.isFinite(checkInMs)) {
     return Math.max(0, Math.ceil((checkInMs + REQUIRED_ATTENDANCE_SECONDS * 1000 - nowMs) / 1000));
@@ -455,7 +462,7 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   async function handleManualCheckout() {
-    if ((liveMetrics.totalMinutesInRange || 0) < REQUIRED_ATTENDANCE_SECONDS / 60 || (liveMetrics.randomChecksPassed || 0) < 2) return;
+    if ((liveMetrics.totalMinutesInRange || 0) < (liveMetrics.requiredMinutes || requiredMinutesFor(checkedInRecord)) || (liveMetrics.randomChecksPassed || 0) < 2) return;
     if (!navigator.geolocation || !checkedInRecord || confirmingCheckout) return;
     setFormError('');
     setConfirmingCheckout(true);
@@ -584,14 +591,14 @@ export default function StudentPortal({ sessionToken }) {
   }
 
   if (checkedInRecord) {
-    const requiredMinutes = REQUIRED_ATTENDANCE_SECONDS / 60;
+    const requiredMinutes = liveMetrics.requiredMinutes || requiredMinutesFor(checkedInRecord);
     const verifiedMinutes = liveMetrics.totalMinutesInRange || 0;
     const randomChecksPassed = liveMetrics.randomChecksPassed || 0;
     const minutesMet = verifiedMinutes >= requiredMinutes;
     const checksMet = randomChecksPassed >= 2;
     const isUnlocked = minutesMet && checksMet;
     const waitingForVerification = attendanceCountdownSeconds === 0 && !minutesMet;
-    const elapsedFraction = 1 - attendanceCountdownSeconds / REQUIRED_ATTENDANCE_SECONDS;
+    const elapsedFraction = 1 - attendanceCountdownSeconds / (requiredMinutes * 60);
     const progress = isUnlocked ? 1 : Math.max(0, Math.min(1, Math.max(elapsedFraction, verifiedMinutes / requiredMinutes)));
     const radius = Number(radiusLabel) || 100;
     const distance = Math.max(0, Math.round(Number(liveMetrics.distanceMeters) || 0));

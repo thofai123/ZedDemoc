@@ -3,6 +3,7 @@ const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const fs = require('fs');
 const { getZambianCalendarYear, summarizeAttendanceRecords } = require('../utils/helpers');
+const { ATTENDANCE_PERCENT, requiredMinutes, sessionMinutes } = require('../utils/attendanceRule');
 const {
   buildRoster, buildStudentHistory, toCsv, zambiaDate, zambiaTime, safeFilePart,
 } = require('../utils/attendanceStats');
@@ -142,7 +143,8 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
         day.checkIns += session.records.length;
         day.attended += session.records.filter((record) => record.status === 'ATTENDED').length;
       }
-      return session.records;
+      const length = sessionMinutes(session);
+      return session.records.map((record) => ({ ...record, sessionMinutes: length }));
     });
 
     const attended = records.filter((record) => record.status === 'ATTENDED');
@@ -175,12 +177,13 @@ router.get('/overview', authenticateLecturer, async (req, res) => {
         briefOutOfRangeExits: records.filter(
           (record) => record.minutesOutOfRange > 0 && record.minutesOutOfRange <= 15
         ).length,
-        completed50To59Minutes: attended.filter(
-          (record) => record.totalMinutesInRange >= 50 && record.totalMinutesInRange < 60
+        stayedFullClass: attended.filter(
+          (record) => record.totalMinutesInRange >= record.sessionMinutes
         ).length,
-        completed60Minutes: attended.filter(
-          (record) => record.totalMinutesInRange >= 60
+        metRuleLeftEarly: attended.filter(
+          (record) => record.totalMinutesInRange >= requiredMinutes(record.sessionMinutes) && record.totalMinutesInRange < record.sessionMinutes
         ).length,
+        attendancePercentRule: ATTENDANCE_PERCENT,
         manualEdits: records.filter((record) => record.manualLecturerEdit).length,
         randomChecksPassed: records.reduce(
           (sum, record) => sum + (record.randomChecksPassed || 0),
@@ -395,7 +398,7 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
           month: 'short',
           day: 'numeric',
         }),
-        attendanceInsights: summarizeAttendanceRecords(s.records),
+        attendanceInsights: summarizeAttendanceRecords(s.records, sessionMinutes(s)),
         startedAt: s.startedAt,
         endedAt: !s.isActive || rawEnd < now ? s.expiresAt : null,
         isActive: s.isActive && rawEnd > now,
@@ -409,7 +412,7 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
       };
     });
 
-    const courseAttendanceInsights = summarizeAttendanceRecords(targetClass.sessions.flatMap((session) => session.records));
+    const courseAttendanceInsights = summarizeAttendanceRecords(targetClass.sessions.flatMap((session) => session.records.map((record) => ({ ...record, sessionMinutes: sessionMinutes(session) }))));
 
     res.json({
       classInfo: {

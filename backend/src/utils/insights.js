@@ -1,6 +1,8 @@
 // Turns attendance records into short, readable insight points for the lecturer dashboard.
 // Works without any AI service; the same metrics are also what an AI model would be given.
 
+const { ATTENDANCE_PERCENT, DEFAULT_SESSION_MINUTES, requiredMinutes } = require('./attendanceRule');
+
 const TOPICS = ['summary', 'completion', 'absence'];
 
 function plural(count, word, pluralWord) {
@@ -10,6 +12,8 @@ function plural(count, word, pluralWord) {
 function percent(part, whole) {
   return whole ? Math.round((part / whole) * 100) : 0;
 }
+
+const lengthOf = (record) => record.sessionMinutes || DEFAULT_SESSION_MINUTES;
 
 function computeMetrics(records, sessions) {
   const finished = records.filter((r) => r.status !== 'ATTENDING');
@@ -35,9 +39,10 @@ function computeMetrics(records, sessions) {
     totalMinutesAttended,
     totalLeftPermanentlyAfterLogin: absent.filter((r) => r.minutesOutOfRange > 15).length,
     totalLeftBrieflyNotMoreThan15: finished.filter((r) => r.minutesOutOfRange > 0 && r.minutesOutOfRange <= 15).length,
-    totalCompleted60Minutes: attended.filter((r) => r.totalMinutesInRange >= 60).length,
-    totalLoggedOutAt50Minutes: attended.filter((r) => r.totalMinutesInRange >= 50 && r.totalMinutesInRange < 60).length,
-    totalUnder50Minutes: finished.filter((r) => r.totalMinutesInRange < 50).length,
+    attendancePercentRule: ATTENDANCE_PERCENT,
+    stayedFullClass: attended.filter((r) => r.totalMinutesInRange >= lengthOf(r)).length,
+    metRuleLeftEarly: attended.filter((r) => r.totalMinutesInRange < lengthOf(r)).length,
+    belowRule: finished.filter((r) => r.totalMinutesInRange < requiredMinutes(lengthOf(r))).length,
     shortStays: finished.filter((r) => r.totalMinutesInRange < 10).length,
   };
 }
@@ -70,11 +75,11 @@ function buildInsights(m, topic, scopeLabel) {
     return {
       title: 'Time in class',
       points: [
-        'Full 60 minutes or more: ' + plural(m.totalCompleted60Minutes, 'student') + '.',
-        'Between 50 and 59 minutes (still counted as attended): ' + plural(m.totalLoggedOutAt50Minutes, 'student') + '.',
-        'Under 50 minutes (counted as absent): ' + plural(m.totalUnder50Minutes, 'student') + '.',
+        'Stayed for the whole class: ' + plural(m.stayedFullClass, 'student') + '.',
+        'Reached ' + ATTENDANCE_PERCENT + '% of the class, then left (still counted as attended): ' + plural(m.metRuleLeftEarly, 'student') + '.',
+        'Below ' + ATTENDANCE_PERCENT + '% of the class: ' + plural(m.belowRule, 'student') + '.',
         'Average time in range: ' + plural(m.averageMinutesAttended, 'minute') + ' per check-in.',
-        'To be marked attended, a student needs at least 50 minutes in range and 2 passed location checks.',
+        'To be marked attended, a student needs to be in range for ' + ATTENDANCE_PERCENT + '% of the class (48 of 60 minutes, 96 of 120, 144 of 180) and pass 2 location checks.',
       ],
     };
   }

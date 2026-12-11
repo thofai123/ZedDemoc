@@ -2,6 +2,7 @@ const express = require('express');
 const prisma = require('../config/db');
 const { authenticateLecturer } = require('../middleware/auth');
 const { computeMetrics, pickTopic, buildInsights } = require('../utils/insights');
+const { sessionMinutes } = require('../utils/attendanceRule');
 
 const router = express.Router();
 const requestWindows = new Map();
@@ -50,7 +51,12 @@ router.post('/query', authenticateLecturer, async (req, res) => {
     const [records, sessions] = await Promise.all([
       prisma.attendanceRecord.findMany({
         where: scope,
-        select: { status: true, totalMinutesInRange: true, minutesOutOfRange: true },
+        select: {
+          status: true,
+          totalMinutesInRange: true,
+          minutesOutOfRange: true,
+          session: { select: { startedAt: true, expiresAt: true } },
+        },
       }),
       prisma.attendanceSession.findMany({
         where: {
@@ -63,7 +69,10 @@ router.post('/query', authenticateLecturer, async (req, res) => {
       }),
     ]);
 
-    const metrics = computeMetrics(records, sessions);
+    const metrics = computeMetrics(
+      records.map(({ session, ...record }) => ({ ...record, sessionMinutes: sessionMinutes(session) })),
+      sessions
+    );
     const { topic, matched } = pickTopic(prompt, req.body.topic);
     const insights = buildInsights(metrics, topic, scopeLabel);
 
@@ -123,7 +132,7 @@ router.post('/query', authenticateLecturer, async (req, res) => {
       answer,
       metrics,
       aiAvailable,
-      notice: aiAvailable || matched ? null : "I couldn't match that question, so here is the summary. Try asking about absences, early exits, or 50 vs 60 minutes.",
+      notice: aiAvailable || matched ? null : "I couldn't match that question, so here is the summary. Try asking about absences, early exits, or time in class.",
     });
   } catch (error) {
     console.error('ZEDCLASS AI query failed:', error.message);

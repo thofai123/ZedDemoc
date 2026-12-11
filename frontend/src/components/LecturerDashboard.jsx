@@ -251,14 +251,14 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
         student: { studentId: mark.studentId, fullName: mark.fullName },
         status: mark.status,
         checkInTime: mark.queuedAt,
-        totalMinutesInRange: mark.status === 'ATTENDED' ? 60 : 0,
+        totalMinutesInRange: mark.status === 'ATTENDED' ? sessionDuration : 0,
         minutesOutOfRange: 0,
         manualLecturerEdit: true,
         pendingSync: true,
       });
     }
     return merged;
-  }, [activeSession?.id, liveRecords, pendingOfflineMarks]);
+  }, [activeSession?.id, liveRecords, pendingOfflineMarks, sessionDuration]);
 
   const historyCheckIns = useMemo(() => historySessions
     .flatMap((session) => session.records.map((record) => ({ ...record, session })))
@@ -932,7 +932,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
               </div>
               <div className="workspace-ai-presets">
                 <button type="button" onClick={() => handleAskAi('Full summary', 'summary')}>Full summary</button>
-                <button type="button" onClick={() => handleAskAi('50 vs 60 minutes', 'completion')}>50 vs 60 minutes</button>
+                <button type="button" onClick={() => handleAskAi('Time in class', 'completion')}>Time in class</button>
                 <button type="button" onClick={() => handleAskAi('Absences and exits', 'absence')}>Absences & exits</button>
               </div>
               {aiResponse && (
