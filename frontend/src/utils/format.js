@@ -1,4 +1,4 @@
-import { API_BASE } from '../api';
+import { API_BASE } from '../api.js';
 
 // All dates are shown in Zambian time (CAT, Africa/Lusaka). Every helper accepts a Date,
 // an ISO string or a timestamp, and returns a placeholder instead of throwing on bad input.

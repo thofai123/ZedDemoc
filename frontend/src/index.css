@@ -1092,3 +1092,18 @@ section.student-subflow, .student-details { margin-top: 12px; }
 .student-subflow-title strong { color: #263c5c; font-size: 14px; }
 .student-subflow-title small { color: #71839c; font-size: 12.5px; }
 @media (max-width: 420px) { .student-segmented button svg { display: none; } }
+.workspace-theme-option { grid-auto-flow: column; justify-content: start; align-items: center; gap: 10px; }
+.workspace-theme-option strong { font-size: 16px; }
+
+/* ---------- Loading placeholders (batch 3) ---------- */
+.workspace-skeleton-bar { display: block; height: 14px; width: 70%; border-radius: 7px; background: linear-gradient(90deg, var(--bg-eef2f8) 0%, var(--bg-f8faff) 50%, var(--bg-eef2f8) 100%); background-size: 200% 100%; animation: workspace-shimmer 1.2s ease-in-out infinite; }
+.workspace-skeleton-bar.is-value { width: 38%; height: 40px; margin: 18px 0 10px; border-radius: 10px; }
+.workspace-skeleton-bar.is-icon { width: 66px; height: 66px; margin-bottom: 26px; border-radius: 17px; }
+.workspace-skeleton-bar.is-title { width: 55%; height: 22px; margin-bottom: 14px; }
+.workspace-skeleton-bar.is-short { width: 35%; margin-top: 12px; }
+.workspace-stat-skeleton { cursor: default; }
+.workspace-course-skeleton { border-top-color: var(--bg-e2e8f2); }
+.workspace-chart-skeleton { display: flex; align-items: flex-end; gap: 6%; padding: 0 29px; }
+.workspace-chart-skeleton i { flex: 1; border-radius: 8px 8px 0 0; background: var(--bg-eef2f8); animation: workspace-shimmer 1.2s ease-in-out infinite; }
+.workspace-chart-empty { display: flex; align-items: center; justify-content: center; gap: 8px; }
+@media (prefers-reduced-motion: reduce) { .workspace-skeleton-bar, .workspace-chart-skeleton i { animation: none; } }

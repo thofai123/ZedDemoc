@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, BellOff, CheckCircle2, Clock3, LogOut, MapPin, RotateCcw, ShieldCheck, Timer, UserRound } from 'lucide-react';
+import { Bell, BellOff, CheckCircle2, Clock3, LogOut, MapPin, Monitor, Moon, RotateCcw, ShieldCheck, Sun, Timer, UserRound } from 'lucide-react';
+import { getThemePreference, setThemePreference } from '../utils/theme';
 import { apiRequest } from '../api';
 
 const DEFAULT_RADIUS = 100;
@@ -26,6 +27,7 @@ export default function LecturerSettings({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const [theme, setTheme] = useState(getThemePreference);
   const [selectedDuration, setSelectedDuration] = useState(savedDuration);
   const [savingDuration, setSavingDuration] = useState(false);
   const [durationMessage, setDurationMessage] = useState('');
@@ -198,6 +200,30 @@ export default function LecturerSettings({
         </div>
         {pushMessage && <p role="status" className="workspace-settings-msg is-ok">{pushMessage}</p>}
         {pushError && <p role="alert" className="workspace-settings-msg is-error">{pushError}</p>}
+      </section>
+
+      <section className="workspace-settings-card" aria-labelledby="settings-theme-title">
+        <header>
+          <span className="workspace-settings-icon">{theme === 'dark' ? <Moon size={22} /> : theme === 'light' ? <Sun size={22} /> : <Monitor size={22} />}</span>
+          <div>
+            <h2 id="settings-theme-title">Appearance</h2>
+            <p>Saved on this device. “Match device” follows your phone or computer’s dark mode.</p>
+          </div>
+        </header>
+        <div className="workspace-radius-grid workspace-duration-grid" role="radiogroup" aria-label="Theme">
+          {[
+            { value: 'system', label: 'Match device', icon: Monitor },
+            { value: 'light', label: 'Light', icon: Sun },
+            { value: 'dark', label: 'Dark', icon: Moon },
+          ].map(({ value, label, icon: Icon }) => (
+            <button type="button" key={value} role="radio" aria-checked={theme === value}
+              className={`workspace-radius-option workspace-theme-option ${theme === value ? 'is-selected' : ''}`}
+              onClick={() => { setTheme(value); setThemePreference(value); }}>
+              <Icon size={20} /><strong>{label}</strong>
+              {theme === value && <CheckCircle2 size={18} className="workspace-radius-check" />}
+            </button>
+          ))}
+        </div>
       </section>
 
       <section className="workspace-settings-card" aria-labelledby="settings-rules-title">
