@@ -9,6 +9,8 @@ const { finalizeSessionRecords } = require('../utils/finalize');
 const { DEFAULT_RADIUS, normalizeRadius, DEFAULT_DURATION, normalizeDuration } = require('../utils/geofence');
 
 const { sessionMinutes } = require('../utils/attendanceRule');
+const { toCsv } = require('../utils/attendanceStats');
+const { DEFAULT_PUBLIC_ORIGIN, isAllowedOrigin, normalizeOrigin } = require('../middleware/security');
 
 const router = express.Router();
 
@@ -169,9 +171,13 @@ router.get('/history', authenticateLecturer, async (req, res) => {
 });
 router.post('/start', authenticateLecturer, async (req, res) => {
   try {
-    const { classId, centerLat, centerLng, clientOrigin } = req.body;
-    if (!classId || centerLat === undefined || centerLng === undefined) {
-      return res.status(400).json({ error: 'classId, centerLat, and centerLng are required.' });
+    const { centerLat, centerLng, clientOrigin } = req.body;
+    const classId = typeof req.body.classId === 'string' ? req.body.classId : '';
+    const lat = Number(centerLat);
+    const lng = Number(centerLng);
+    if (!classId || centerLat === null || centerLng === null || centerLat === '' || centerLng === '' ||
+        !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return res.status(400).json({ error: 'classId and a valid classroom location are required.' });
     }
 
     const targetClass = await prisma.class.findFirst({
@@ -200,10 +206,12 @@ router.post('/start', authenticateLecturer, async (req, res) => {
     const durationMinutes = normalizeDuration(lecturerSettings?.sessionDurationMinutes) ?? DEFAULT_DURATION;
 
     const sessionToken = crypto.randomBytes(16).toString('hex');
-    const cleanOrigin =
-      clientOrigin && !clientOrigin.includes('localhost')
-        ? clientOrigin
-        : 'https://zeddemoc-backend-production.up.railway.app';
+    // Only our own web addresses may appear in a student QR code.
+    const requestedOrigin = normalizeOrigin(clientOrigin);
+    const cleanOrigin = requestedOrigin && requestedOrigin.startsWith('https://') && !requestedOrigin.includes('localhost') &&
+      isAllowedOrigin(requestedOrigin)
+      ? requestedOrigin
+      : DEFAULT_PUBLIC_ORIGIN;
     const fallbackUrl = `${cleanOrigin}/student?token=${sessionToken}`;
     const qrCodeData = await QRCode.toDataURL(fallbackUrl, { width: 320, margin: 2 });
 
@@ -216,8 +224,8 @@ router.post('/start', authenticateLecturer, async (req, res) => {
         sessionToken,
         qrCodeData,
         fallbackUrl,
-        centerLat: Number(centerLat),
-        centerLng: Number(centerLng),
+        centerLat: lat,
+        centerLng: lng,
         radiusMeters,
         startedAt,
         expiresAt,
@@ -228,14 +236,15 @@ router.post('/start', authenticateLecturer, async (req, res) => {
 
     res.status(201).json({ session });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to start attendance session.', details: err.message });
+    console.error('Failed to start attendance session.', err.message);
+    res.status(500).json({ error: 'Failed to start attendance session.' });
   }
 });
 
 router.get('/:id/live', authenticateLecturer, async (req, res) => {
   try {
-    const session = await prisma.attendanceSession.findUnique({
-      where: { id: req.params.id },
+    const session = await prisma.attendanceSession.findFirst({
+      where: { id: String(req.params.id), class: { lecturerId: req.lecturer.id } },
       include: {
         class: true,
         records: {
@@ -271,7 +280,8 @@ router.post('/:id/offline-mark', authenticateLecturer, async (req, res) => {
     if (!session.isActive) await archiveSessionToZip(session.id, { force: true });
     res.json({ message: 'Manual attendance record saved.', record });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to save manual attendance record.', details: err.message });
+    console.error('Failed to save manual attendance record.', err.message);
+    res.status(500).json({ error: 'Failed to save manual attendance record.' });
   }
 });
 
@@ -300,7 +310,8 @@ router.post('/:id/offline-marks/sync', authenticateLecturer, async (req, res) =>
 
     res.json({ message: 'Queued manual attendance changes saved.', syncedCount: records.length, records });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to sync manual attendance changes.', details: err.message });
+    console.error('Failed to sync manual attendance changes.', err.message);
+    res.status(500).json({ error: 'Failed to sync manual attendance changes.' });
   }
 });
 router.delete('/:id/cancel', authenticateLecturer, async (req, res) => {
@@ -313,22 +324,29 @@ router.delete('/:id/cancel', authenticateLecturer, async (req, res) => {
     await prisma.attendanceSession.delete({ where: { id: req.params.id } });
     res.json({ message: 'Class session cancelled and stopped.' });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to cancel class session.', details: err.message });
+    console.error('Failed to cancel class session.', err.message);
+    res.status(500).json({ error: 'Failed to cancel class session.' });
   }
 });
 
 router.post('/:id/end', authenticateLecturer, async (req, res) => {
   try {
+    const owned = await prisma.attendanceSession.findFirst({
+      where: { id: String(req.params.id), class: { lecturerId: req.lecturer.id } },
+      select: { id: true },
+    });
+    if (!owned) return res.status(404).json({ error: 'Session not found.' });
     const endTime = new Date();
-    await finalizeSessionRecords(req.params.id, endTime);
+    await finalizeSessionRecords(owned.id, endTime);
     await prisma.attendanceSession.update({
-      where: { id: req.params.id },
+      where: { id: owned.id },
       data: { isActive: false, expiresAt: endTime },
     });
-    const archive = await archiveSessionToZip(req.params.id);
+    const archive = await archiveSessionToZip(owned.id);
     res.json({ message: 'Session ended, records finalized, and compressed into daily archive.', archive });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to close and archive session.', details: err.message });
+    console.error('Failed to close and archive session.', err.message);
+    res.status(500).json({ error: 'Failed to close and archive session.' });
   }
 });
 
@@ -365,7 +383,7 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
     const headers = ['Student ID', 'Full Name', 'Check-In', 'Check-Out', 'Mins In Range', 'Out of Range Mins', 'Status', 'Manual Edit'];
     const rows = s.records.map((r) => [
       r.student.studentId,
-      `"${r.student.fullName.replace(/"/g, '""')}"`,
+      r.student.fullName,
       new Date(r.checkInTime).toISOString(),
       r.checkOutTime ? new Date(r.checkOutTime).toISOString() : '',
       r.totalMinutesInRange,
@@ -373,13 +391,14 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
       r.status,
       r.manualLecturerEdit ? 'Yes' : 'No',
     ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    // toCsv quotes every cell and neutralises spreadsheet formulas (e.g. a name starting with '=').
+    const csvContent = toCsv(headers, rows);
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${archive.fileName}"`);
 
     const zip = new ZipArchive({ zlib: { level: 9 } });
-    zip.on('error', (err) => res.status(500).end(err.message));
+    zip.on('error', (err) => { console.error('Archive ZIP stream failed:', err.message); res.destroy(); });
     zip.pipe(res);
     zip.append(csvContent, { name: archive.fileName.replace(/\.zip$/i, '.csv') });
     const safeRecords = s.records.map((record) => ({
@@ -418,7 +437,8 @@ router.get('/archives/:archiveId/download', authenticateLecturer, async (req, re
     });
     await zip.finalize();
   } catch (err) {
-    res.status(500).json({ error: `Failed to generate archive ZIP: ${err.message}` });
+    console.error('Archive download failed:', err.message);
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to generate the archive ZIP.' });
   }
 });
 

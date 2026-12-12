@@ -185,6 +185,15 @@ export default function App() {
     setLecturer(null);
   }
 
+  useEffect(() => {
+    function onSignedOut() {
+      handleLogout();
+      setError('Your sign-in has expired. Please log in again.');
+    }
+    window.addEventListener('zedclass-signed-out', onSignedOut);
+    return () => window.removeEventListener('zedclass-signed-out', onSignedOut);
+  }, []);
+
   if (isStudentRoute) {
     return (
       <div className="student-page">

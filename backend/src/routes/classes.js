@@ -433,7 +433,8 @@ router.get('/:id/metrics', authenticateLecturer, async (req, res) => {
       sessions,
     });
   } catch (err) {
-    res.status(500).json({ error: `Failed to load class metrics: ${err.message}` });
+    console.error('Failed to load class metrics:', err.message);
+    res.status(500).json({ error: 'Failed to load class metrics.' });
   }
 });
 
@@ -468,7 +469,8 @@ router.post('/', authenticateLecturer, async (req, res) => {
       remainingSlots: 5 - (count + 1),
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to register class.', details: err.message });
+    console.error('Failed to register class.', err.message);
+    res.status(500).json({ error: 'Failed to register class.' });
   }
 });
 
@@ -504,7 +506,8 @@ router.put('/:id', authenticateLecturer, async (req, res) => {
     });
     res.json({ class: updatedClass });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to update course.', details: err.message });
+    console.error('Failed to update course.', err.message);
+    res.status(500).json({ error: 'Failed to update course.' });
   }
 });
 module.exports = router;

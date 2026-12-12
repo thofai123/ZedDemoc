@@ -23,12 +23,27 @@ function isValidCoordinatePair(lat, lng) {
     latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
 }
 
-const { emailCodeLimiter, studentAttemptLimiter } = require('../middleware/rateLimit');
+const { emailCodeLimiter, studentAttemptLimiter, locationUpdateLimiter } = require('../middleware/rateLimit');
 const { requiredMinutes, sessionMinutes, REQUIRED_RANDOM_CHECKS, ATTENDANCE_PERCENT } = require('../utils/attendanceRule');
 const router = express.Router();
 
 function cleanEmail(value) {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return typeof value === 'string' && value.length <= 254 ? value.trim().toLowerCase() : '';
+}
+
+// Every value that reaches a database query must be a plain string of a sensible size,
+// so objects like {"not": ""} can never be smuggled into a Prisma filter.
+function cleanText(value, maxLength) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const text = String(value).trim();
+  return text.length <= maxLength ? text : '';
+}
+const cleanToken = (value) => (typeof value === 'string' && /^[a-f0-9]{16,64}$/i.test(value) ? value : '');
+const cleanRecordId = (value) => (typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value) ? value : '');
+const toStudentId = (value) => cleanText(value, 40);
+function cleanPersonName(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100);
 }
 
 async function findStudentOtp(email, purpose, code) {
@@ -99,7 +114,8 @@ function genericRecoveryMessage() {
 }
 
 async function validateStudentSessionLocation(body, res) {
-  const { sessionToken, lat, lng } = body;
+  const { lat, lng } = body;
+  const sessionToken = cleanToken(body.sessionToken);
   if (!sessionToken || !isValidCoordinatePair(lat, lng)) {
     res.status(400).json({ error: 'The active session and your current location are required.' });
     return null;
@@ -125,7 +141,7 @@ router.post('/send-otp', emailCodeLimiter, async (req, res) => {
     if (!session) return;
     const purpose = req.body.purpose;
     const email = cleanEmail(req.body.email);
-    const studentId = typeof req.body.studentId === 'string' ? req.body.studentId.trim() : '';
+    const studentId = toStudentId(req.body.studentId);
 
     if (!isValidEmailAddress(email) || !studentId) {
       return res.status(400).json({ error: 'A valid email address and Student ID are required.' });
@@ -163,7 +179,7 @@ router.post('/send-otp', emailCodeLimiter, async (req, res) => {
 });
 
 router.post('/recovery/send-code', emailCodeLimiter, async (req, res) => {
-  const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
+  const identifier = cleanText(req.body.identifier, 254);
   if (!identifier) return res.status(400).json({ error: 'Enter your Student ID or recovery email.' });
 
   try {
@@ -192,8 +208,8 @@ router.post('/recovery/reset-pin', studentAttemptLimiter, async (req, res) => {
   try {
     const session = await validateStudentSessionLocation(req.body, res);
     if (!session) return;
-    const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
-    const otpCode = String(req.body.otpCode || '').trim();
+    const identifier = cleanText(req.body.identifier, 254);
+    const otpCode = cleanText(req.body.otpCode, 6);
     const newPin = String(req.body.newPin || '');
     if (!identifier || !/^\d{6}$/.test(otpCode) || !/^[a-zA-Z0-9]{1,6}$/.test(newPin)) {
       return res.status(400).json({ error: 'Enter your Student ID or email, the 6-digit code, and a 1–6 character PIN.' });
@@ -225,10 +241,10 @@ router.post('/recovery-email/verify', studentAttemptLimiter, async (req, res) =>
   try {
     const session = await validateStudentSessionLocation(req.body, res);
     if (!session) return;
-    const studentId = typeof req.body.studentId === 'string' ? req.body.studentId.trim() : '';
+    const studentId = toStudentId(req.body.studentId);
     const email = cleanEmail(req.body.email);
-    const pin = String(req.body.pin || '');
-    const otpCode = String(req.body.otpCode || '').trim();
+    const pin = cleanText(req.body.pin, 6);
+    const otpCode = cleanText(req.body.otpCode, 6);
     if (!studentId || !isValidEmailAddress(email) || !pin || !/^\d{6}$/.test(otpCode)) {
       return res.status(400).json({ error: 'Student ID, current PIN, email, and 6-digit code are required.' });
     }
@@ -406,9 +422,10 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
 
 router.get('/session/:sessionToken', async (req, res) => {
   try {
-    const { sessionToken } = req.params;
+    const sessionToken = cleanToken(req.params.sessionToken);
     const { lat, lng } = req.query;
-    if (!lat || !lng) return res.status(400).json({ error: 'GPS coordinates (lat, lng) are required.' });
+    if (!sessionToken) return res.status(404).json({ error: 'This attendance session is invalid or has already ended.' });
+    if (!isValidCoordinatePair(lat, lng)) return res.status(400).json({ error: 'GPS coordinates (lat, lng) are required.' });
 
     const session = await prisma.attendanceSession.findUnique({
       where: { sessionToken },
@@ -444,16 +461,22 @@ router.get('/session/:sessionToken', async (req, res) => {
       sessionMinutes: sessionMinutes(session),
     });
   } catch (err) {
-    res.status(500).json({ error: `Failed to validate QR session: ${err.message}` });
+    console.error('QR session check failed:', err.message);
+    res.status(500).json({ error: 'Could not check this class session. Please try again.' });
   }
 });
 
 router.post('/checkin', studentAttemptLimiter, async (req, res) => {
   try {
-    const { sessionToken, studentId, fullName, pin, lat, lng, isFirstTime } = req.body;
+    const { lat, lng } = req.body;
+    const isFirstTime = req.body.isFirstTime === true;
+    const sessionToken = cleanToken(req.body.sessionToken);
+    const studentId = toStudentId(req.body.studentId);
+    const fullName = cleanPersonName(req.body.fullName);
+    const pin = cleanText(req.body.pin, 6);
     const email = cleanEmail(req.body.email);
-    const otpCode = String(req.body.otpCode || '').trim();
-    if (!sessionToken || !studentId || !pin || lat === undefined || lng === undefined) {
+    const otpCode = cleanText(req.body.otpCode, 6);
+    if (!sessionToken || !studentId || !pin || !isValidCoordinatePair(lat, lng)) {
       return res.status(400).json({ error: 'Student ID, PIN, session token, and GPS coordinates are required.' });
     }
     if (String(pin).length > 6 || !/^[a-zA-Z0-9]+$/.test(String(pin))) {
@@ -481,7 +504,7 @@ router.post('/checkin', studentAttemptLimiter, async (req, res) => {
       if (student && student.pinHash !== 'OFFLINE_CREATED') {
         return res.status(409).json({ error: 'This Student ID is already registered. Please log in with your PIN.' });
       }
-      if (!fullName || !fullName.trim()) {
+      if (!fullName) {
         return res.status(400).json({ error: 'Full Name is required for first-time registration.' });
       }
       if (!isValidEmailAddress(email) || !/^\d{6}$/.test(otpCode)) {
@@ -500,13 +523,13 @@ router.post('/checkin', studentAttemptLimiter, async (req, res) => {
       if (student) {
         student = await prisma.student.update({
           where: { id: student.id },
-          data: { fullName: fullName.trim(), pinHash, email, emailVerifiedAt: new Date() },
+          data: { fullName, pinHash, email, emailVerifiedAt: new Date() },
         });
       } else {
         student = await prisma.student.create({
           data: {
             studentId: cleanStudentId,
-            fullName: fullName.trim(),
+            fullName,
             email,
             emailVerifiedAt: new Date(),
             pinHash,
@@ -598,25 +621,30 @@ router.post('/checkin', studentAttemptLimiter, async (req, res) => {
       sessionMinutes: sessionMinutes(session),
     });
   } catch (err) {
-    res.status(500).json({ error: `Student check-in failed: ${err.message}` });
+    console.error('Student check-in failed:', err.message);
+    res.status(500).json({ error: 'Check-in failed. Please try again.' });
   }
 });
 
-router.post('/ping', async (req, res) => {
+router.post('/ping', locationUpdateLimiter, async (req, res) => {
   try {
-    const { recordId, lat, lng, pingType } = req.body;
+    const { lat, lng } = req.body;
+    const recordId = cleanRecordId(req.body.recordId);
+    const pingType = cleanText(req.body.pingType, 30) || undefined;
     if (!recordId || !isValidCoordinatePair(lat, lng)) {
       return res.status(400).json({ error: 'recordId and valid GPS coordinates are required.' });
     }
     res.json(await evaluateLocationPing(recordId, lat, lng, pingType));
   } catch (err) {
-    res.status(500).json({ error: `Location ping failed: ${err.message}` });
+    console.error('Location ping failed:', err.message);
+    res.status(500).json({ error: 'Could not record your location. Please try again.' });
   }
 });
 
-router.post('/sync-pings', async (req, res) => {
+router.post('/sync-pings', locationUpdateLimiter, async (req, res) => {
   try {
-    const { recordId, pings } = req.body;
+    const { pings } = req.body;
+    const recordId = cleanRecordId(req.body.recordId);
     if (!recordId || !Array.isArray(pings) || pings.length > 500) {
       return res.status(400).json({ error: 'recordId and a pings array of at most 500 items are required.' });
     }
@@ -642,19 +670,21 @@ router.post('/sync-pings', async (req, res) => {
         recordId,
         ping.lat,
         ping.lng,
-        ping.pingType || 'OFFLINE_QUEUED',
+        cleanText(ping.pingType, 30) || 'OFFLINE_QUEUED',
         { allowRandomCheck: false, capturedAt: ping.capturedAt || null }
       );
     }
     res.json({ syncedCount: pings.length, latest: latestResult });
   } catch (err) {
-    res.status(500).json({ error: `Failed to sync offline pings: ${err.message}` });
+    console.error('Offline ping sync failed:', err.message);
+    res.status(500).json({ error: 'Could not sync your saved locations. Please try again.' });
   }
 });
 
-router.post('/checkout', async (req, res) => {
+router.post('/checkout', locationUpdateLimiter, async (req, res) => {
   try {
-    const { recordId, lat, lng } = req.body;
+    const { lat, lng } = req.body;
+    const recordId = cleanRecordId(req.body.recordId);
     if (!recordId || !isValidCoordinatePair(lat, lng)) {
       return res.status(400).json({ error: 'recordId and valid GPS coordinates are required.' });
     }
@@ -699,7 +729,8 @@ router.post('/checkout', async (req, res) => {
       record: updated,
     });
   } catch (err) {
-    res.status(500).json({ error: `Checkout failed: ${err.message}` });
+    console.error('Student checkout failed:', err.message);
+    res.status(500).json({ error: 'Could not confirm your attendance. Please try again.' });
   }
 });
 

@@ -48,4 +48,12 @@ const studentAttemptLimiter = rateLimit({
   message: 'Too many attempts for this Student ID. Please wait a few minutes and try again.',
 });
 
-module.exports = { rateLimit, loginLimiter, accountActionLimiter, emailCodeLimiter, studentAttemptLimiter };
+// Location updates are keyed by the attendance record, so each student gets their own allowance.
+const locationUpdateLimiter = rateLimit({
+  windowMs: MINUTE,
+  max: 30,
+  keyFrom: (req) => (typeof req.body?.recordId === 'string' ? req.body.recordId : ''),
+  message: 'Too many location updates. Please wait a moment.',
+});
+
+module.exports = { rateLimit, loginLimiter, accountActionLimiter, emailCodeLimiter, studentAttemptLimiter, locationUpdateLimiter };

@@ -29,6 +29,10 @@ export async function apiRequest(path, options = {}, token = null) {
   }
 
   if (!response.ok) {
+    // A rejected lecturer token (expired, or the password was changed elsewhere): sign out cleanly.
+    if (response.status === 401 && token && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('zedclass-signed-out'));
+    }
     throw new Error(data.error || `Server error (HTTP ${response.status}).`);
   }
 

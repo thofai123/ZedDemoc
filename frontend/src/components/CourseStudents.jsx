@@ -46,7 +46,7 @@ function printCourseReport({ classInfo, roster, sessions }) {
   .note { color: #5b6f8c; font-size: 11px; margin-top: 18px; }
   @media print { body { margin: 12mm; } .noprint { display: none; } }
 </style></head><body>
-<button class="noprint" onclick="window.print()" style="float:right;padding:8px 14px">Print / Save as PDF</button>
+<button class="noprint" id="print-report" type="button" style="float:right;padding:8px 14px">Print / Save as PDF</button>
 <h1>${escapeHtml(classInfo.courseName)}</h1>
 <p class="meta">${escapeHtml(classInfo.className)} · Year ${escapeHtml(classInfo.yearOfStudy)} · Generated ${escapeHtml(generated)}</p>
 <div class="kpis">
@@ -65,6 +65,8 @@ function printCourseReport({ classInfo, roster, sessions }) {
 <script>setTimeout(function () { window.print(); }, 300);</script>
 </body></html>`);
   win.document.close();
+  // Attached from here because the security policy blocks inline onclick handlers.
+  win.document.getElementById('print-report')?.addEventListener('click', () => win.print());
 }
 
 function StudentHistory({ token, classId, student, onBack }) {

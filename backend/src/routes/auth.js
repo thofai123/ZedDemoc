@@ -1,26 +1,42 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { hashOtp, sendOtpEmail: dispatchOtpEmail } = require('../utils/otpEmail');
 const prisma = require('../config/db');
 const { getZambianCalendarYear } = require('../utils/helpers');
 
 const { loginLimiter, accountActionLimiter, emailCodeLimiter } = require('../middleware/rateLimit');
+const { signLecturerToken } = require('../middleware/auth');
 const router = express.Router();
 const isAllowedLecturerEmail = (email) =>
   /^[^\s@]+@(gmail\.com|outlook\.com|yahoo\.com)$/i.test(String(email || '').trim());
 
+// bcrypt only uses the first 72 bytes, so longer passwords are refused rather than silently cut.
 function isStrongPassword(password) {
-  const value = String(password || '');
-  return value.length >= 8 && /\d/.test(value) && /[^A-Za-z0-9\s]/.test(value);
+  if (typeof password !== 'string') return false;
+  return password.length >= 8 && Buffer.byteLength(password) <= 72 && /\d/.test(password) && /[^A-Za-z0-9\s]/.test(password);
 }
+
+function cleanEmailInput(value) {
+  return typeof value === 'string' && value.length <= 254 ? value.trim().toLowerCase() : '';
+}
+
+// Names are shown back in the dashboard and reports: keep them short and free of control characters.
+function cleanName(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100);
+}
+
+const isOtpCode = (value) => typeof value === 'string' && /^\d{6}$/.test(value.trim());
+
+// Compared against when the email is unknown, so a wrong email takes as long as a wrong password.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('zedclass-timing-equaliser', 10);
 
 // POST /api/auth/send-otp
 router.post('/send-otp', emailCodeLimiter, async (req, res) => {
   try {
     const { purpose } = req.body;
-    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const email = cleanEmailInput(req.body.email);
 
     if (!email || !['REGISTER', 'RESET_PASSWORD'].includes(purpose)) {
       return res.status(400).json({ error: 'A valid email and OTP purpose are required.' });
@@ -88,8 +104,10 @@ router.post('/send-otp', emailCodeLimiter, async (req, res) => {
 // POST /api/auth/register
 router.post('/register', accountActionLimiter, async (req, res) => {
   try {
-    const { fullName, password, otpCode } = req.body;
-    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const { password } = req.body;
+    const fullName = cleanName(req.body.fullName);
+    const otpCode = isOtpCode(req.body.otpCode) ? req.body.otpCode.trim() : '';
+    const email = cleanEmailInput(req.body.email);
 
     if (!fullName || !email || !password || !otpCode) {
       return res.status(400).json({ error: 'Full name, email, password, and 6-digit email code are required.' });
@@ -98,7 +116,7 @@ router.post('/register', accountActionLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Only @gmail.com, @outlook.com, and @yahoo.com accounts are allowed.' });
     }
     if (!isStrongPassword(password)) {
-      return res.status(400).json({ error: 'Use at least 8 characters, including a number and a symbol.' });
+      return res.status(400).json({ error: 'Use 8 to 72 characters, including a number and a symbol.' });
     }
 
     const codeHash = hashOtp(otpCode);
@@ -137,15 +155,11 @@ router.post('/register', accountActionLimiter, async (req, res) => {
     const [, lecturer] = await prisma.$transaction([
       prisma.emailOtp.update({ where: { id: validOtp.id }, data: { used: true } }),
       prisma.lecturer.create({
-        data: { fullName: fullName.trim(), email, passwordHash },
+        data: { fullName, email, passwordHash },
       }),
     ]);
 
-    const token = jwt.sign(
-      { id: lecturer.id, email: lecturer.email, fullName: lecturer.fullName },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const token = signLecturerToken(lecturer);
 
     return res.status(201).json({
       token,
@@ -161,8 +175,9 @@ router.post('/register', accountActionLimiter, async (req, res) => {
 // POST /api/auth/reset-password
 router.post('/reset-password', accountActionLimiter, async (req, res) => {
   try {
-    const { otpCode, newPassword } = req.body;
-    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const { newPassword } = req.body;
+    const otpCode = isOtpCode(req.body.otpCode) ? req.body.otpCode.trim() : '';
+    const email = cleanEmailInput(req.body.email);
 
     if (!email || !otpCode || !newPassword) {
       return res.status(400).json({ error: 'Email, verification code, and new password are required.' });
@@ -171,7 +186,7 @@ router.post('/reset-password', accountActionLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Only @gmail.com, @outlook.com, and @yahoo.com accounts are allowed.' });
     }
     if (!isStrongPassword(newPassword)) {
-      return res.status(400).json({ error: 'Use at least 8 characters, including a number and a symbol.' });
+      return res.status(400).json({ error: 'Use 8 to 72 characters, including a number and a symbol.' });
     }
 
     const validOtp = await prisma.emailOtp.findFirst({
@@ -221,23 +236,20 @@ router.post('/reset-password', accountActionLimiter, async (req, res) => {
 // POST /api/auth/login
 router.post('/login', loginLimiter, async (req, res) => {
   try {
-    const { email: rawEmail, password } = req.body;
-    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+    const { password } = req.body;
+    const email = cleanEmailInput(req.body.email);
 
-    if (!email || !password) {
+    if (!email || typeof password !== 'string' || !password || password.length > 200) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
     const lecturer = await prisma.lecturer.findUnique({ where: { email } });
-    if (!lecturer || !(await bcrypt.compare(password, lecturer.passwordHash))) {
+    const passwordMatches = await bcrypt.compare(password, lecturer ? lecturer.passwordHash : DUMMY_PASSWORD_HASH);
+    if (!lecturer || !passwordMatches) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    const token = jwt.sign(
-      { id: lecturer.id, email: lecturer.email, fullName: lecturer.fullName },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const token = signLecturerToken(lecturer);
 
     return res.json({
       token,
