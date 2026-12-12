@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Clock3, LogOut, MapPin, Monitor, Moon, RotateCcw, ShieldCheck, Sun, Timer, UserRound } from 'lucide-react';
 import { getThemePreference, onThemeChange, setThemePreference } from '../utils/theme';
 import { apiRequest } from '../api';
+import AlertSettings from './AlertSettings';
 
 const DEFAULT_RADIUS = 100;
 const RADIUS_OPTIONS = [
@@ -20,7 +21,7 @@ const DURATION_OPTIONS = [
 
 export default function LecturerSettings({
   token, lecturer, savedRadius, onRadiusSaved, savedDuration = DEFAULT_DURATION, onDurationSaved, activeSession,
-  pushEnabled, pushLoading, pushMessage, pushError, onEnablePush, onDisablePush, onLogout,
+  alertPrefs, onAlertPrefsChange, onLogout,
 }) {
   const [selected, setSelected] = useState(savedRadius);
   const [saving, setSaving] = useState(false);
@@ -184,23 +185,13 @@ export default function LecturerSettings({
 
       <section className="workspace-settings-card" aria-labelledby="settings-notify-title">
         <header>
-          <span className="workspace-settings-icon">{pushEnabled ? <Bell size={22} /> : <BellOff size={22} />}</span>
+          <span className="workspace-settings-icon">{alertPrefs.popups || alertPrefs.background ? <Bell size={22} /> : <BellOff size={22} />}</span>
           <div>
             <h2 id="settings-notify-title">Notifications</h2>
-            <p>Get an alert when a student checks in, even while the dashboard is in the background.</p>
+            <p>Silent pop-ups when a student checks in or clocks out. Saved on this device.</p>
           </div>
         </header>
-        <p className="workspace-settings-status">This device: <strong>{pushEnabled ? 'On' : 'Off'}</strong></p>
-        <div className="workspace-settings-actions">
-          <button type="button" className="workspace-primary-button workspace-settings-save" disabled={pushLoading} onClick={onEnablePush}>
-            {pushLoading ? 'Working…' : pushEnabled ? 'Refresh access' : 'Turn on for this device'}
-          </button>
-          {pushEnabled && (
-            <button type="button" className="workspace-text-button" disabled={pushLoading} onClick={onDisablePush}>Turn off</button>
-          )}
-        </div>
-        {pushMessage && <p role="status" className="workspace-settings-msg is-ok">{pushMessage}</p>}
-        {pushError && <p role="alert" className="workspace-settings-msg is-error">{pushError}</p>}
+        <AlertSettings prefs={alertPrefs} onChange={onAlertPrefsChange} />
       </section>
 
       <section className="workspace-settings-card" aria-labelledby="settings-theme-title">

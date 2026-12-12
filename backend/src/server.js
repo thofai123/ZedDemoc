@@ -17,6 +17,7 @@ const { sessionMinutes, REQUIRED_RANDOM_CHECKS } = require('./utils/attendanceRu
 const { emailProviderName } = require('./utils/otpEmail');
 const { verifyLecturerToken } = require('./middleware/auth');
 const { rateLimit } = require('./middleware/rateLimit');
+const { setLiveEventServer, announceCheckOut } = require('./utils/liveEvents');
 
 const authRoutes = require('./routes/auth');
 const classRoutes = require('./routes/classes');
@@ -58,6 +59,7 @@ io.on('connection', (socket) => {
   socket.join('lecturer:' + socket.data.lecturerId);
 });
 app.set('io', io);
+setLiveEventServer(io);
 
 app.get('/api/health', (req, res) => {
   // Public: says which email service is in use, never any key or setting value.
@@ -126,6 +128,7 @@ cron.schedule('* * * * *', async () => {
           where: { id: rec.id },
           data: { status: 'ATTENDED', checkOutTime: now },
         });
+        announceCheckOut(rec.id, 'completed');
       }
     }
   } catch (err) {

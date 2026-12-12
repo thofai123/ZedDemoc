@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   AlertTriangle, Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronRight, Clock3, GraduationCap, LayoutDashboard, Monitor, Moon, Sun, ListChecks, LogOut, Menu, Play, Plus, QrCode, Search, Share2, Pencil, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Users, WifiOff, X,
@@ -15,7 +15,10 @@ import StatCard from './StatCard';
 import AttendanceChart from './AttendanceChart';
 import ArchivesPanel from './ArchivesPanel';
 import DashboardDetailModal from './DashboardDetailModal';
-import { disableLecturerNotifications, enableLecturerNotifications } from '../notifications/push';
+import { disableLecturerNotifications } from '../notifications/push';
+import AlertToasts from './AlertToasts';
+import AlertSettings from './AlertSettings';
+import { describeAlert, getAlertPrefs, saveAlertPrefs, showSilentSystemAlert } from '../utils/liveAlerts';
 import { getThemePreference, onThemeChange, setThemePreference } from '../utils/theme';
 
 const navItems = [
@@ -62,10 +65,11 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(() => Boolean(localStorage.getItem('zedclass_push_token_' + lecturer.id)));
-  const [pushLoading, setPushLoading] = useState(false);
-  const [pushMessage, setPushMessage] = useState('');
-  const [pushError, setPushError] = useState('');
+  const [alertPrefs, setAlertPrefs] = useState(getAlertPrefs);
+  const alertPrefsRef = useRef(alertPrefs);
+  const [toasts, setToasts] = useState([]);
+  const [recentAlerts, setRecentAlerts] = useState([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
   const [dashboardDetail, setDashboardDetail] = useState(null);
   const [historySessions, setHistorySessions] = useState([]);
@@ -152,14 +156,22 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
       reconnection: true,
     });
 
-    function handleCheckIn(event) {
-      if (!event?.studentName || !event?.sessionId) return;
-      const studentLabel = event.studentId
-        ? event.studentName + ' (' + event.studentId + ')'
-        : event.studentName;
-      setStatusMsg('New check-in: ' + studentLabel + ' · ' + event.courseName + '.');
-      refreshDashboard(rangeDaysRef.current);
+    // Silent alerts: a visual pop-up while the dashboard is in view, a silent system
+    // notification while it is hidden (if allowed). Nothing here ever plays a sound.
+    function handleAttendanceAlert(type) {
+      return (event) => {
+        if (!event?.studentName || !event?.sessionId) return;
+        const alert = { ...event, type, key: `${type}-${event.sessionId}-${event.studentId}-${Date.now()}` };
+        setRecentAlerts((list) => [alert, ...list].slice(0, 30));
+        setUnreadAlerts((count) => count + 1);
+        const prefs = alertPrefsRef.current;
+        if (document.hidden && prefs.background) showSilentSystemAlert(alert);
+        else if (prefs.popups) setToasts((list) => [...list, alert].slice(-4));
+        refreshDashboard(rangeDaysRef.current);
+      };
     }
+    const handleCheckIn = handleAttendanceAlert('checked-in');
+    const handleCheckOut = handleAttendanceAlert('checked-out');
 
     function handleConnect() {
       setLiveAlertsConnected(true);
@@ -170,10 +182,12 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     socket.on('disconnect', () => setLiveAlertsConnected(false));
     socket.on('connect_error', () => setLiveAlertsConnected(false));
     socket.on('attendance:checked-in', handleCheckIn);
+    socket.on('attendance:checked-out', handleCheckOut);
 
     return () => {
       socket.off('connect', handleConnect);
       socket.off('attendance:checked-in', handleCheckIn);
+      socket.off('attendance:checked-out', handleCheckOut);
       socket.disconnect();
     };
   }, [token]);
@@ -509,34 +523,17 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
     finally { setAiLoading(false); }
   }
 
-  async function handleEnableNotifications() {
-    setPushLoading(true);
-    setPushMessage('');
-    setPushError('');
-    try {
-      const message = await enableLecturerNotifications(token, lecturer.id);
-      setPushEnabled(true);
-      setPushMessage(message);
-    } catch (pushSetupError) {
-      setPushError(pushSetupError.message);
-    } finally {
-      setPushLoading(false);
-    }
+  function updateAlertPrefs(next) {
+    alertPrefsRef.current = next;
+    setAlertPrefs(next);
+    saveAlertPrefs(next);
   }
 
-  async function handleDisableNotifications() {
-    setPushLoading(true);
-    setPushMessage('');
-    setPushError('');
-    try {
-      await disableLecturerNotifications(token, lecturer.id);
-      setPushEnabled(false);
-      setPushMessage('Notifications are off for this device.');
-    } catch (pushSetupError) {
-      setPushError(pushSetupError.message);
-    } finally {
-      setPushLoading(false);
-    }
+  const dismissToast = useCallback((key) => setToasts((list) => list.filter((item) => item.key !== key)), []);
+
+  function openNotifications() {
+    setShowNotifications(true);
+    setUnreadAlerts(0);
   }
 
   async function handleDashboardLogout() {
@@ -697,7 +694,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
         <div className="workspace-topbar-right">
           <button type="button" className="workspace-date workspace-date-button" onClick={() => openSessionHistory('date', selectedHistoryDate)} aria-label="Open attendance history for a date"><CalendarDays size={20} />{today}</button>
           <span className="workspace-topbar-divider" />
-          <button type="button" className="workspace-icon-button" aria-label="Notifications" onClick={() => setShowNotifications(true)}><Bell size={22} /></button>
+          <button type="button" className="workspace-icon-button workspace-bell" aria-label={unreadAlerts ? `Notifications, ${unreadAlerts} new` : 'Notifications'} onClick={openNotifications}><Bell size={22} />{unreadAlerts > 0 && <b>{unreadAlerts > 9 ? '9+' : unreadAlerts}</b>}</button>
           <button type="button" className="workspace-logout" onClick={handleDashboardLogout}><LogOut size={17} />Log out</button>
         </div>
       </header>
@@ -753,12 +750,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             savedDuration={sessionDuration}
             onDurationSaved={setSessionDuration}
             activeSession={activeSession}
-            pushEnabled={pushEnabled}
-            pushLoading={pushLoading}
-            pushMessage={pushMessage}
-            pushError={pushError}
-            onEnablePush={handleEnableNotifications}
-            onDisablePush={handleDisableNotifications}
+            alertPrefs={alertPrefs}
+            onAlertPrefsChange={updateAlertPrefs}
             onLogout={handleDashboardLogout}
           />
         ) : (
@@ -1036,14 +1029,21 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
       {showNotifications && (
         <Modal title="Notifications" onClose={() => setShowNotifications(false)}>
-          <p className="workspace-modal-copy">{activeSession ? `Your ${activeSession.class.courseName} session is live. ${liveRecords.length} student check-ins recorded.` : 'You’re all caught up. Session and attendance updates will appear here.'}</p>
+          <p className="workspace-modal-copy">{activeSession ? `Your ${activeSession.class.courseName} session is live. ${liveRecords.length} ${liveRecords.length === 1 ? 'student has' : 'students have'} checked in.` : 'You’re all caught up. Session and attendance updates will appear here.'}</p>
 
-          <p className="workspace-modal-copy">Enable this device to receive an alert when a student checks in, even while the dashboard is in the background.</p>
-          <button type="button" className="workspace-primary-button" disabled={pushLoading} onClick={handleEnableNotifications}>{pushLoading ? 'Enabling…' : pushEnabled ? 'Refresh notification access' : 'Enable notifications on this device'}</button>
-          {pushMessage && <p role="status" className="workspace-modal-copy" style={{ color: '#13816e' }}>{pushMessage}</p>}
-          {pushError && <p role="alert" className="workspace-modal-copy" style={{ color: '#a12835' }}>{pushError}</p>}
+          {recentAlerts.length > 0 && (
+            <ul className="alert-history">
+              {recentAlerts.map((alert) => {
+                const { tone, title, detail } = describeAlert(alert);
+                return <li key={alert.key} className={`is-${tone}`}><strong>{title}</strong><span>{detail}</span></li>;
+              })}
+            </ul>
+          )}
+          <AlertSettings prefs={alertPrefs} onChange={updateAlertPrefs} />
         </Modal>
       )}
+
+      <AlertToasts alerts={toasts} onDismiss={dismissToast} />
 
       {showHelp && (
         <Modal title="ZEDCLASS attendance help" onClose={() => setShowHelp(false)}>

@@ -16,7 +16,19 @@ function getFirebaseAdmin() {
   return firebaseAdmin;
 }
 
-async function notifyLecturerCheckIn(lecturerId, checkIn) {
+function describe(alert) {
+  const who = alert.studentName || 'A student';
+  if (alert.type === 'checked-out') {
+    return {
+      title: alert.how === 'completed' ? 'Stayed the whole class' : 'Student clocked out',
+      body: `${who} clocked out of ${alert.courseName}` + (alert.minutesInRange ? ` after ${alert.minutesInRange} min.` : '.'),
+    };
+  }
+  return { title: 'Student checked in', body: `${who} checked in to ${alert.courseName}.` };
+}
+
+// Alerts are always silent: no sound and no vibration, just a visible notification.
+async function notifyLecturer(lecturerId, alert) {
   const initialized = getFirebaseAdmin();
   if (!initialized) return { sent: 0, reason: 'FCM is not configured.' };
 
@@ -32,21 +44,18 @@ async function notifyLecturerCheckIn(lecturerId, checkIn) {
     const batch = devices.slice(index, index + 500);
     const result = await initialized.admin.messaging().sendEachForMulticast({
       tokens: batch.map((device) => device.token),
-      notification: {
-        title: 'New student check-in',
-        body: 'A student checked in for ' + checkIn.courseName + '.',
-      },
+      notification: describe(alert),
       data: {
-        type: 'attendance:checked-in',
-        sessionId: checkIn.sessionId,
-        courseName: checkIn.courseName,
-        className: checkIn.className,
+        type: 'attendance:' + alert.type,
+        sessionId: String(alert.sessionId || ''),
+        courseName: String(alert.courseName || ''),
+        className: String(alert.className || ''),
       },
       android: {
         priority: 'high',
-        notification: { channelId: 'zedclass-attendance' },
+        notification: { channelId: 'zedclass-silent', defaultSound: false, defaultVibrateTimings: false, vibrateTimingsMillis: [] },
       },
-      webpush: { notification: { tag: checkIn.sessionId } },
+      webpush: { notification: { silent: true, renotify: false, tag: 'zedclass-' + alert.type + '-' + alert.sessionId + '-' + alert.studentId } },
     });
 
     result.responses.forEach((response, responseIndex) => {
@@ -68,4 +77,4 @@ async function notifyLecturerCheckIn(lecturerId, checkIn) {
   return { sent };
 }
 
-module.exports = { notifyLecturerCheckIn };
+module.exports = { notifyLecturer, describe };

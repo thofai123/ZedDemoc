@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const prisma = require('../config/db');
 const { hashOtp, isValidEmailAddress, sendOtpEmail } = require('../utils/otpEmail');
-const { notifyLecturerCheckIn } = require('../utils/pushNotifications');
+const { announceCheckIn, announceCheckOut } = require('../utils/liveEvents');
 
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
@@ -404,6 +404,7 @@ async function evaluateLocationPing(recordId, lat, lng, pingType, options = {}) 
       checkOutTime,
     },
   });
+  if (status === 'ATTENDED' && record.status !== 'ATTENDED') announceCheckOut(record.id, 'completed');
 
   return {
     status,
@@ -592,17 +593,15 @@ router.post('/checkin', studentAttemptLimiter, async (req, res) => {
     });
 
     if (isNewCheckIn) {
-      const checkInAlert = {
+      announceCheckIn({
+        lecturerId: session.class.lecturerId,
         sessionId: session.id,
         courseName: session.class.courseName,
         className: session.class.className,
         studentId: student.studentId,
         studentName: student.fullName,
         checkInTime: record.checkInTime,
-      };
-      req.app.get('io')?.to('lecturer:' + session.class.lecturerId).emit('attendance:checked-in', checkInAlert);
-      notifyLecturerCheckIn(session.class.lecturerId, checkInAlert)
-        .catch((pushError) => console.error('Lecturer push alert failed:', pushError.message));
+      });
     }
 
     res.json({
@@ -693,6 +692,9 @@ router.post('/checkout', locationUpdateLimiter, async (req, res) => {
       include: { session: true },
     });
     if (!record) return res.status(404).json({ error: 'Attendance record not found.' });
+    if (record.status === 'ATTENDED') {
+      return res.json({ message: `Attendance already confirmed (${record.totalMinutesInRange} mins attended).`, record });
+    }
     if (record.status === 'ABSENT') {
       return res.status(403).json({ error: `Attendance cancelled: left ${record.session.radiusMeters}m radius for over 15 minutes.` });
     }
@@ -724,6 +726,7 @@ router.post('/checkout', locationUpdateLimiter, async (req, res) => {
       where: { id: record.id },
       data: { status: 'ATTENDED', totalMinutesInRange: effectiveMinutesInRange, checkOutTime: now },
     });
+    announceCheckOut(record.id, 'confirmed');
     res.json({
       message: `Attendance confirmed (${effectiveMinutesInRange} mins attended). You are now logged out.`,
       record: updated,
