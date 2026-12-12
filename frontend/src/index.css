@@ -698,6 +698,8 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   box-shadow: 18px 0 48px rgba(17, 36, 66, .13);
   transform: translateX(-110%);
   transition: transform .22s ease;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .workspace-sidebar.is-open { transform: translateX(0); }
 .workspace-backdrop {
@@ -1720,3 +1722,20 @@ section.student-subflow, .student-details { margin-top: 12px; }
   .attendance-chart-empty { height: 160px; margin: 12px 18px 22px; padding: 0 16px; font-size: 14px; }
 }
 @media (prefers-reduced-motion: reduce) { .attendance-chart-shimmer { animation: none; } }
+
+/* Sidebar: quick theme switch, and fit short screens */
+.workspace-sidebar-theme { display: grid; gap: 10px; margin: 22px 0; padding: 0 4px; }
+.workspace-sidebar-theme > span { margin-left: 12px; color: var(--fg-70819a); font-size: 14px; font-weight: 750; letter-spacing: 1.4px; text-transform: uppercase; }
+.workspace-sidebar-theme > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 12px; background: var(--bg-eef3fa); }
+.workspace-sidebar-theme button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; border: 0; border-radius: 9px; color: var(--fg-5d6f8a); background: transparent; font-size: 14px; font-weight: 600; cursor: pointer; }
+.workspace-sidebar-theme button.is-selected { color: var(--fg-2863e8); background: var(--bg-ffffff); box-shadow: 0 1px 3px rgba(17, 36, 66, .12); }
+.workspace-sidebar-theme button:focus-visible { outline: 2px solid var(--bg-2e66ed); outline-offset: 1px; }
+@media (max-height: 860px) {
+  .workspace-sidebar-brand { margin-bottom: 20px; }
+  .workspace-sidebar nav { gap: 4px; }
+  .workspace-nav-item { min-height: 48px; }
+  .workspace-sidebar-theme { margin: 16px 0; }
+}
+@media (max-height: 760px) {
+  .workspace-sidebar-note { display: none; }
+}

@@ -23,6 +23,14 @@ export function setThemePreference(preference) {
     else localStorage.setItem(STORAGE_KEY, preference);
   } catch { /* storage unavailable: still apply for this visit */ }
   apply(preference);
+  try { window.dispatchEvent(new CustomEvent('zedclass-theme', { detail: preference })); } catch { /* old browsers */ }
+}
+
+/** Keeps a component's copy of the preference in step when it changes elsewhere. */
+export function onThemeChange(callback) {
+  const handler = (event) => callback(event.detail);
+  window.addEventListener('zedclass-theme', handler);
+  return () => window.removeEventListener('zedclass-theme', handler);
 }
 
 /** Call once before the first render so the page never flashes the wrong theme. */

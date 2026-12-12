@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
-  AlertTriangle, Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronRight, Clock3, GraduationCap, LayoutDashboard, ListChecks, LogOut, Menu, Play, Plus, QrCode, Search, Share2, Pencil, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Users, WifiOff, X,
+  AlertTriangle, Archive, ArrowRight, Bell, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronRight, Clock3, GraduationCap, LayoutDashboard, Monitor, Moon, Sun, ListChecks, LogOut, Menu, Play, Plus, QrCode, Search, Share2, Pencil, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Users, WifiOff, X,
 } from 'lucide-react';
 import { API_BASE, apiRequest, formatCountdown } from '../api';
 import ClassSetupWizard from './ClassSetupWizard';
@@ -16,6 +16,7 @@ import AttendanceChart from './AttendanceChart';
 import ArchivesPanel from './ArchivesPanel';
 import DashboardDetailModal from './DashboardDetailModal';
 import { disableLecturerNotifications, enableLecturerNotifications } from '../notifications/push';
+import { getThemePreference, onThemeChange, setThemePreference } from '../utils/theme';
 
 const navItems = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -53,6 +54,8 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [theme, setTheme] = useState(getThemePreference);
+  useEffect(() => onThemeChange(setTheme), []);
   const [geofenceRadius, setGeofenceRadius] = useState(100);
   const [sessionDuration, setSessionDuration] = useState(120);
   const [editingClass, setEditingClass] = useState(null);
@@ -713,6 +716,16 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
             </button>
           ))}
         </nav>
+        <div className="workspace-sidebar-theme">
+          <span>Theme</span>
+          <div role="radiogroup" aria-label="Theme">
+            {[['light', 'Light', Sun], ['dark', 'Dark', Moon], ['system', 'System', Monitor]].map(([value, label, Icon]) => (
+              <button type="button" key={value} role="radio" aria-checked={theme === value} className={theme === value ? 'is-selected' : ''} onClick={() => setThemePreference(value)}>
+                <Icon size={16} /><span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="workspace-sidebar-note">
           <span><ShieldCheck size={22} /></span><strong>More teaching. Less admin.</strong>
           <p>Keep every class and student accounted for.</p>

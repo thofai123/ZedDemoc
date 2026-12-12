@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Clock3, LogOut, MapPin, Monitor, Moon, RotateCcw, ShieldCheck, Sun, Timer, UserRound } from 'lucide-react';
-import { getThemePreference, setThemePreference } from '../utils/theme';
+import { getThemePreference, onThemeChange, setThemePreference } from '../utils/theme';
 import { apiRequest } from '../api';
 
 const DEFAULT_RADIUS = 100;
@@ -28,6 +28,7 @@ export default function LecturerSettings({
   const [error, setError] = useState('');
 
   const [theme, setTheme] = useState(getThemePreference);
+  useEffect(() => onThemeChange(setTheme), []);
   const [selectedDuration, setSelectedDuration] = useState(savedDuration);
   const [savingDuration, setSavingDuration] = useState(false);
   const [durationMessage, setDurationMessage] = useState('');
