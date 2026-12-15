@@ -65,7 +65,7 @@ export default function LecturerLanding({
           <p className="landing-eyebrow"><i /> TEACH MORE. TRACK LESS.</p>
           <h1>Every class.<br />Every student.<br /><span>Accounted for.</span></h1>
           <p className="landing-intro">
-            Simple attendance for the way you teach.<br className="landing-wide-break" />
+            Simple attendance for the way you teach.{" "}<br className="landing-wide-break" />{" "}
             Start a session, share a QR, and let your class check in.
           </p>
 
