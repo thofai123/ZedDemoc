@@ -31,7 +31,7 @@ const navItems = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-const accents = ['#3478f6', '#8b50f6', '#00a991', '#ef9300'];
+const accents = ['var(--course-accent-1)', 'var(--course-accent-2)', 'var(--course-accent-3)', 'var(--course-accent-4)'];
 const OFFLINE_MARKS_STORAGE_KEY = 'zeddemoc_pending_manual_marks';
 
 export default function LecturerDashboard({ token, lecturer, onLogout }) {
@@ -892,7 +892,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
                             <td>{record.student.studentId}</td><td>{record.student.fullName}</td>
                             <td>{new Date(record.checkInTime).toLocaleTimeString('en-GB')}</td>
                             <td>{record.totalMinutesInRange} min</td><td>{record.minutesOutOfRange} min</td>
-                            <td><span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span>{record.pendingSync && <small style={{ display: 'block', color: '#b45309', marginTop: '4px' }}>Saved offline</small>}</td>
+                            <td><span className={`badge badge-${record.status.toLowerCase()}`}>{record.status}</span>{record.pendingSync && <small style={{ display: 'block', color: 'var(--fg-amber-47)', marginTop: '4px' }}>Saved offline</small>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -901,7 +901,7 @@ export default function LecturerDashboard({ token, lecturer, onLogout }) {
 
                   <details className="workspace-manual-edit">
                     <summary><WifiOff size={17} />Mark one student manually</summary>
-                    <p style={{ color: '#64748b', fontSize: '0.88rem', margin: '8px 0 12px' }}>{isOnline ? 'Edits save to the server now. If the connection drops, they are kept on this device and synced later.' : 'You are offline. Edits are kept on this device and will sync when the connection returns.'}</p>
+                    <p style={{ color: 'var(--fg-blue-46)', fontSize: '0.88rem', margin: '8px 0 12px' }}>{isOnline ? 'Edits save to the server now. If the connection drops, they are kept on this device and synced later.' : 'You are offline. Edits are kept on this device and will sync when the connection returns.'}</p>
                     <form onSubmit={handleOfflineSave}>
                       <input className="input-field" placeholder="Student ID" value={offlineStudentId} onChange={(event) => setOfflineStudentId(event.target.value)} required />
                       <input className="input-field" placeholder="Student full name" value={offlineFullName} onChange={(event) => setOfflineFullName(event.target.value)} required />

@@ -47,18 +47,18 @@ export default function ClassSetupWizard({ token, existingCount, editingClass = 
     <div className="glass-card" style={{ maxWidth: '520px', margin: '32px auto', padding: '28px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
         <span className="badge badge-attending">{editingClass ? 'Course details' : `Class ${currentClassNumber} of 5 Max`}</span>
-        {!editingClass && <span style={{ fontSize: '0.85rem', color: '#0369a1' }}>{5 - stepCount} slots left</span>}
+        {!editingClass && <span style={{ fontSize: '0.85rem', color: 'var(--fg-blue-39)' }}>{5 - stepCount} slots left</span>}
       </div>
 
-      <h2 style={{ margin: '0 0 8px', color: '#0c4a6e' }}>
+      <h2 style={{ margin: '0 0 8px', color: 'var(--fg-blue-30)' }}>
         {editingClass ? 'Edit course' : `Register Class #${currentClassNumber}`}
       </h2>
-      <p style={{ margin: '0 0 20px', color: '#475569', fontSize: '0.92rem' }}>
+      <p style={{ margin: '0 0 20px', color: 'var(--fg-blue-38)', fontSize: '0.92rem' }}>
         {editingClass ? 'Update the course name, class group, or year. Existing attendance records will stay attached to this course.' : 'Enter the class details you teach or administer. You can register up to 5 classes total.'}
       </p>
 
       {error && (
-        <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '10px', borderRadius: '8px', marginBottom: '14px' }}>
+        <div role="alert" style={{ background: 'var(--bg-red-94)', color: 'var(--fg-red-40)', padding: '10px', borderRadius: '8px', marginBottom: '14px' }}>
           {error}
         </div>
       )}

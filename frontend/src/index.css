@@ -6,6 +6,10 @@
  */
 :root {
   color-scheme: light;
+  --course-accent-1: #3478f6;
+  --course-accent-2: #8b50f6;
+  --course-accent-3: #00a991;
+  --course-accent-4: #ef9300;
   --bg-white-18: rgba(255, 255, 255, .18);
   --bg-white-42: rgba(255, 255, 255, .42);
   --bg-white-65: rgba(255, 255, 255, .65);
@@ -122,6 +126,10 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --course-accent-1: #4f8cf8;
+  --course-accent-2: #a57cf8;
+  --course-accent-3: #00a991;
+  --course-accent-4: #ef9300;
   --bg-white-18: rgba(18, 27, 43, .18);
   --bg-white-42: rgba(18, 27, 43, .42);
   --bg-white-65: rgba(18, 27, 43, .65);
